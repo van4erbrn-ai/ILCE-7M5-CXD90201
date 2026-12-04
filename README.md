@@ -31,7 +31,13 @@ The sensor scan mode table in `appFw.so` includes full-sensor 3:2 Open Gate and 
 * **Anamorphic De-squeeze:** `1.3x` and `2.0x` de-squeeze (`EXTERN_VAL_DE_SQUEEZE_DISP_1_3X`, `2_0X`) independently configurable for the LCD monitor (`EXTERN_DE_SQUEEZE_LCD_MONITOR_ON`) and HDMI output (`DE_SQUEEZE_DISP_HDMI_ON`).
 * **Shutter Angle & Pro Timecode:** Degree-based shutter angle control (`BKID_APP_SETTING_SHUTTER_ANGLE`) and full timecode generator modes (`FREERUN`/`RECRUN`, `PRESET`/`REGEN`/`CLOCK`, `DF`/`NDF`).
 
-#### 4. Low-Level Driver Findings (`libsencore.so` / `libInfraAvbbc.so`)
+#### 4. Low-Level Sensor Driver Findings (`libsencore.so` / `libInfraAvbbc.so`)
 While `appFw.so` and `scenario/*.so` include the high-level UI/state definitions for `X-OCN` (`LL1`/`LL2`/`LT`) and `IMAGER_SCANMODE_FF_5K_3_2`, scanning the low-level sensor and dataflow libraries (**`libsencore.so`**, **`libInfraAvbbc.so`**, **`dataflowInfraFramework.so`**) confirms that **no `XOCN` or `5K 3:2` Open Gate sensor readout/timing tables are compiled into the `ILCE-7M5` sensor driver**.
 * Consequently, internal X-OCN RAW recording and 5K 3:2 Open Gate cannot be enabled on `ILCE-7M5` via a simple `appFw.so` menu flag patch alone, as the underlying sensor register tables are specific to Cinema Line hardware.
 * Software-level overlay tools in `appFw.so` (such as False Color or Anamorphic De-squeeze) do not depend on sensor readout timing tables and are much better candidates for future UI/flag research.
+
+#### 5. USB Service Mode Architecture (`Senser v2` / `libsencore.so` / `libJiritsu.so`)
+Analysis of the USB service stack (`PID=0x336`, `Senser v2`) explains why initial handshake succeeds (`Auth OK!!`) while privileged memory commands (`readMemory`, `HASP`, `Backup`) are rejected on `CXD90201`:
+* **Core Service Daemon (`/bin/sen.elf` & `/lib/libsencore.so`):** Handles incoming USB service packets (`ParseCheck(SenserPacket const*)`, `SendResponse(SenserPacket*, PacketData*)`, `RECV_SENSER_PACKET`, `SEND_SENSER_PACKET`) and mode switching (`CUsbSvc::check_forced_senser_mode()` in `libInfraUsbCmn.so`).
+* **Command Dispatcher (`/lib/libJiritsu.so`):** Executes parsed service commands via `Jiritsu::CParserControl::ExecuteSenserCommand(OsalPacket*, ...)`.
+* **Privilege Tiers (`JET_AUTHENTICATION` & `IB_AUTH`):** While basic session handshake (`COMPLETE_AUTHENTICATION`) passes, privileged operations (`Read_Hasp`, `Regist_HaspId`, `Reset_Hasp`, and direct RAM access) are gated behind `JET_AUTHENTICATION` / `IB_AUTH` checks backed by TrustZone (`libsecvlt.so` / `libteec.so`).
