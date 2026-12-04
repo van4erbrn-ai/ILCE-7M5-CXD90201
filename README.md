@@ -26,3 +26,12 @@ The sensor scan mode table in `appFw.so` includes full-sensor 3:2 Open Gate and 
 
 #### 3. Still X-OCN Compression (`appFw.so`)
 High-speed lossless compressed RAW still modes on `CXD90201` also map to the X-OCN engine internally (`STILL_RAW_FORMAT_XOCN`, `STILL_XOCN_CONT_SHOOTING`, `STILL_XOCN_HQ`).
+#### 4. Hidden Cinema Monitoring Tools (`appFw.so`)
+`appFw.so` contains full Cinema Line monitoring and exposure features disabled via model feature flags on `ILCE-7M5`:
+* **Customizable False Color:** Supports both preset and manual IRE threshold levels (`FALSE_COLOR_LEVEL_MANUAL`, `FALSE_COLOR_LEVEL_PRESET`), on-screen color scale (`FALSE_COLOR_COLOR_SCALE_ENABLE`), and individual toggles for 8 color bands (`BLUE`, `CYAN`, `GREEN`, `LIGHT_BLUE`, `LIGHT_PINK`, `ORANGE`, `PINK`, `PURPLE`).
+* **Anamorphic De-squeeze:** `1.3x` and `2.0x` de-squeeze (`EXTERN_VAL_DE_SQUEEZE_DISP_1_3X`, `2_0X`) independently configurable for the LCD monitor (`EXTERN_DE_SQUEEZE_LCD_MONITOR_ON`) and HDMI output (`DE_SQUEEZE_DISP_HDMI_ON`).
+* **Shutter Angle & Pro Timecode:** Degree-based shutter angle control (`BKID_APP_SETTING_SHUTTER_ANGLE`) and full timecode generator modes (`FREERUN`/`RECRUN`, `PRESET`/`REGEN`/`CLOCK`, `DF`/`NDF`).
+
+#### 5. Legacy & High-Tier Codec Profiles in `libmpr.so`
+* Includes 8K HEVC profile identifiers (`8K420HL`), `PRORES` references, and legacy studio HDCAM SR (`SSTP`) 10/12-bit `4:4:4` RGB and DCI XYZ profiles (`P_HQ_2048_1080_444RGB12`, `P_HQ_2048_1080_444XYZ`).
+
