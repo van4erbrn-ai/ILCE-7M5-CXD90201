@@ -1,0 +1,28 @@
+### Sony Alpha 7 V (`ILCE-7M5`) Firmware Analysis (`CXD90201` / BIONZ XR2)
+
+Static analysis of the decrypted **Sony Alpha 7 V (`ILCE-7M5`)** firmware (`Ver. 2.00`, `CXD90201` / 5th-gen BIONZ XR2 SoC, decrypted via `CXD90201_k0`) reveals a unified cross-line codebase shared between Alpha bodies and upcoming Cinema Line models (such as FX5 / FX6 II).
+
+#### 1. Native Hardware Codec Engine (`BO_ID_CODEC_XOCN` & Dual `MCODEC`)
+Unlike 4th-gen `CXD90057` bodies (where internal X-OCN RAW required an external Xilinx Zynq FPGA coprocessor, as seen in BURANO `MPC-2610`), the 5th-gen **`CXD90201`** SoC integrates native X-OCN and dual media codec pipelines directly on-chip:
+* **Dual Hardware Codecs (`AdjChkConfig.so` / `libInfraAvbbc.so`):** Exposes two independent hardware codec blocks (`MCODEC_0` and `MCODEC_1`).
+* **New Light X-OCN Profiles (`appFw.so` & `scenario/AVBB_SCN_START_VIDEO.so`):**
+  * `BO_ID_CODEC_XOCN`
+  * `SELECT_CODEC_X_OCN_LT` (standard X-OCN Light)
+  * `SELECT_CODEC_X_OCN_LL1` & `SELECT_CODEC_X_OCN_LL2` (newly introduced ultra-light 16-bit RAW tiers designed for CFexpress Type A bandwidth)
+* **Pro Broadcast & Audio Formats (`appFw.so` / `libmpr.so`):**
+  * `CODEC_CATEGORY_XAVC_MXF` & `CODEC_CATEGORY_XAVC_MPEG_HD_MXF`
+  * `SELECT_CODEC_XAVC_I` / `SELECT_CODEC_XAVC_L` / `SELECT_CODEC_MPEG_HD_422`
+  * `PRORES` references in `libmpr.so`
+  * `IS_RECORD_32BIT_FLOAT_WAV_REC_ENABLE` (32-bit float audio recording support)
+
+#### 2. Hidden Open Gate & Cinema Sensor Scan Modes (`appFw.so`)
+The sensor scan mode table in `appFw.so` includes full-sensor 3:2 Open Gate and cinema crop modes alongside standard 16:9 modes:
+* **`IMAGER_SCANMODE_FF_5K_3_2`** — Full-Frame 3:2 Open Gate readout
+* `IMAGER_SCANMODE_FF_5K_17_9` & `IMAGER_SCANMODE_FF_5K_16_9`
+* `IMAGER_SCANMODE_FF_CROP_4_5K_17_9` & `IMAGER_SCANMODE_FF_CROP_4_5K_16_9`
+* `IMAGER_SCANMODE_FF_CROP_3_8K_16_9`
+* `IMAGER_SCANMODE_S35_3_2K_16_9`
+* Cinema Line quick-menu tabs (`QUICK_MENU_LAST_TAB_PROJECT`, `QUICK_MENU_LAST_TAB_TC_MEDIA`, `QUICK_MENU_LAST_TAB_AUDIO`, `QUICK_MENU_LAST_TAB_MONITORING`) and `BKID_APP_EXTERN_ASPECT_RATIO_PROCAM`.
+
+#### 3. Still X-OCN Compression (`appFw.so`)
+High-speed lossless compressed RAW still modes on `CXD90201` also map to the X-OCN engine internally (`STILL_RAW_FORMAT_XOCN`, `STILL_XOCN_CONT_SHOOTING`, `STILL_XOCN_HQ`).
