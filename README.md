@@ -138,3 +138,14 @@ Source-level auditing of the custom Sony/Socionext kernel modules in the `ILCE-7
 - **`sio` Serial Controller Driver (`sio_lin.c`):**
   - **Direct User-Space Pointer Dereference in `ioctl` (Low / Medium — TOCTOU & Local DoS):** In `unlocked_ioctl` (`SIO_MASTER_TRANSFER`), the driver casts `arg` directly to `struct sio_xfer *` and dereferences `xfer->count`, `xfer->tx`, and `xfer->rx` without `copy_from_user`. While transfer length is safely bounded (`1 <= count <= 0x100` in `sio_is_xmit_size_over`), the absence of `CONFIG_ARM64_PAN` allows direct user pointer dereferencing to succeed on valid addresses—introducing a TOCTOU race between `NULL` checks and `copy_from_user`/`copy_to_user`—while crashing the kernel if an invalid or unmapped pointer is passed.
 `copy_from_user`/`copy_to_user`.
+#### 13. PTP/IP Control Stack Audit (`libInfraPtpControl.so`)
+
+Static disassembly of `libInfraPtpControl.so` (covering standard USB/PTP PC Remote handling and the PTP/IP network transport layer) identifies the following security boundaries and memory-safety findings:
+
+- **Pre-Auth Heap Buffer Overflow via IPv6 Client Address (`PtptSocketContainer`, Medium / High — CWE-122):**
+  - Upon accepting an incoming PTP/IP TCP connection (port 15740 over Wi-Fi or USB-Ethernet), `PtptConnMgrThread::GetConnectedSocketContainer` (`0x1C1F0`) retrieves the peer IP string via `PtptThreadBase::GetIpAddr` (`0x14F20` / PLT `0xE970`) and allocates a fixed `0x44`-byte (68-byte) `PtptSocketContainer` object (`operator new(0x44)` at `0x1C228`).
+  - Inside `PtptSocketContainer::PtptSocketContainer(char*, unsigned int)` (`0x19E60`), only 17 bytes (`[this + 0x21 .. this + 0x31]`) are zeroed for an IPv4 string, followed by an unbounded `memcpy(this + 0x21, ip_str, strlen(ip_str))` (`0x19EC4`–`0x19EE0`).
+  - When a client connects over **IPv6** (where a standard address string spans 24–39 characters, or up to 45 characters with a `%interface` zone ID), `memcpy` overwrites internal object fields starting at `+0x32` and overflows past the `0x44`-byte heap chunk once the IP string exceeds 35 bytes. Because this occurs during socket setup prior to `PtptConnMgrThread::procWaitInitCommand` (`0x1D780`), no authentication is required; however, payload bytes are constrained to valid IPv6 address characters (`[0-9a-fA-F:.%]`), limiting impact to heap metadata corruption / DoS rather than arbitrary binary code execution.
+- **PTP/IP Session Authentication & Data-Phase Bounds:**
+  - `PtptConnMgrThread::procWaitInitCommand` (`0x1D780`–`0x1D80C`) enforces a 3-step Sony Access Authentication handshake before accepting PTP operation requests.
+  - All other unchecked `memcpy` (`0xDA00`) call sites in `libInfraPtpControl.so` are properly bounded: `PtptMultiSessionCallBackWrapper::_OnReadCmp` (`0x1FAD4`) clamps incoming read lengths against the allocated buffer capacity (`[this + 0x38]`), and `PtptIpEe::PictureHeader` (`0x12550`) copies a fixed `0x38`-byte Live View header.
