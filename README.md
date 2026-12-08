@@ -149,3 +149,14 @@ Static disassembly of `libInfraPtpControl.so` (covering standard USB/PTP PC Remo
 - **PTP/IP Session Authentication & Data-Phase Bounds:**
   - `PtptConnMgrThread::procWaitInitCommand` (`0x1D780`–`0x1D80C`) enforces a 3-step Sony Access Authentication handshake before accepting PTP operation requests.
   - All other unchecked `memcpy` (`0xDA00`) call sites in `libInfraPtpControl.so` are properly bounded: `PtptMultiSessionCallBackWrapper::_OnReadCmp` (`0x1FAD4`) clamps incoming read lengths against the allocated buffer capacity (`[this + 0x38]`), and `PtptIpEe::PictureHeader` (`0x12550`) copies a fixed `0x38`-byte Live View header.
+#### 14. Firmware Update Signature Verification (`libupdatersec.so` / TrustZone RSA-3072)
+
+Disassembly of the SD-card firmware update pipeline (`libcryptfileinputupdaterapi.so` and `libupdatersec.so`) confirms that firmware image authenticity is enforced by OP-TEE TrustZone prior to decryption or flash programming:
+
+- **Update Pipeline Sequence (`Updater::CFirmwareDecrypter::DecryptFromFile`, `0x4B60`):**
+  1. `parseFirmwareHeader` (`0x3D28`) / `getUpdateFirmwareHeader_autodetect` (`0x39E0`) identifies the package type (`setfirm` for camera body firmware or `lensfirm` for E-mount lenses) and extracts metadata offsets.
+  2. `loadFirmwareContents` (`0x3E6C`) reads the 16-byte IV (`0x3FA8`) and the **`0x180`-byte (384-byte) RSA-3072 signature** (`0x403C`), allocates the payload buffer via `CFirmwareHandler::allocateBuffer`, and loads the encrypted firmware blob into memory.
+  3. `verifyFirmwareSignature` (`0x44D8`) → `verifyFirmwareSignature_setfirm` (`0x420C`) invokes `VerifySignature` (`0x426C`, imported from `libsecvlt.so` / OP-TEE Secure Vault) over the signed header and payload descriptor (`size + 0x10`). Execution halts immediately with `"Signature Verification Error"` (`0x50B5`) and throws a C++ exception (`__cxa_throw`) unless `VerifySignature` returns `0`.
+  4. Only after signature verification succeeds does `decryptFirmware` (`0x48C4`) invoke `iCrypt_DecryptData` (via `libsecvlt.so`) followed by `checkSumAndRemoveBlockHeader` (`0x48E0`).
+- **Pre-Verification Integer Wrap Observation (Low — Local Updater DoS):**
+  - Inside `loadFirmwareContents` (`0x40BC`–`0x40C4`), the 32-bit payload size read from the unverified `BODYDATA.DAT` header (`[this + 0x234]`) undergoes a 32-bit addition (`add w1, w1, 0x10`) before calling `CFirmwareHandler::allocateBuffer`. An oversized header value (`>= 0xFFFFFFF0`) wraps to `0..15` bytes; because the subsequent read length calculation (`0x40EC`–`0x40F4`) performs the identical 32-bit wrap (`add w2, w2, 0x10`), this does not cause a heap buffer overflow, resulting only in a local updater error / DoS on a crafted `BODYDATA.DAT` placed on the SD card.
