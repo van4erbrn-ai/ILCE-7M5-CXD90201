@@ -107,3 +107,18 @@ Extracting the relocation and string-lookup tables in `appFw.so` (`.rodata` / `.
   - `BKID_APP_EXTERN_SCAN_TYPE_PROCAM`: `0x1819`
   - Extended 50-Slot User LUT Table (`BKID_APP_USER_LUT_ATTR_OUTPUT_PROCAM0`–`49`): `0x157a` – `0x15aa` (with slot 49 at `0x11a8`), expanding beyond the standard 16-slot Alpha LUT limit.
 - **Configuration Architecture:** No plain-text feature flags exist in `/etc` or `/share`; feature availability is resolved at runtime via compiled model capability tables and RTOS/NVRAM system properties.
+#### 11. Senser v2 Security Audit & Attack Surface Conclusions (`libsencore.so` / `libJiritsu.so`)
+
+Decompilation and control-flow verification of the USB service authentication state machine (`libsencore.so`) and command execution dispatcher (`libJiritsu.so`) establish the final security boundaries of the CXD90201 service interface:
+
+- **Privilege Isolation & State Machine Integrity (`libsencore.so`):**
+  - `WorkerThreadManager::onComplete` (`0xD3C4`) is the sole writer to `adjCodeLevel` (`0x74058`) and the active dispatch table pointer (`pFunc`). Any validation failure across `HOP` (JSON key ID cross-check), `STEP`, or `JUMP` (SHA-256 + RSA `verify_recover`) forces `adjCodeLevel = 0` and `pFunc = NULL`, keeping `pFunc_level_A/B/C` unreachable.
+  - All buffer copy paths across the handshake (`xxjump2` chunk accumulation, `SEN_SSL_DecryptData_Using_RSA_PublicKey`, `SEN_SSL_GenerateDigestData`, `xxkick`/`xxkick2`, and `NinThread` slot handling) are strictly bounded against heap/stack capacities and protected by stack canaries (`__stack_chk_fail`), ruling out memory-corruption RCE.
+- **External Command Dispatcher & Dynamic Plugin Boundary (`libJiritsu.so`):**
+  - `libJiritsu.so` does not import or read `adjCodeLevel` or `pFunc` directly; service commands are routed into `libsencore.so` via `dlsym("SenserCommandIf")` inside `Jiritsu::CParserControl::ExecuteSenserCommand` (`0x12D74`), preserving server-side privilege enforcement.
+  - `sym.adj_cmd_set_file` (`0x9AF0`, reached via `fcn.0000C01C` → `sym.cmd_high_capacity_send_file` at `0xB9B8`) writes incoming payload data to `/tmp/jiritsu/libJit.so` and loads it via `dlopen` without an internal `adjCodeLevel` or ELF signature check, relying on upstream PTP/OSAL routing to block High-Capacity Jiritsu commands prior to `libsencore.so` authentication.
+- **Identified Implementation Findings:**
+  - **Unbounded Signature Length Allocation (Medium — DoS):** In `xxstep2` (`0x17B38`), the 32-bit signature size `V` (`*(int *)(packet + 6)`) lacks an upper bound. `NinThread` allocates `operator_new(V)` and `xxjump2` (`0x17CEC`) allocates three `VLA(V)` buffers on the thread stack, allowing an oversized `V` to exhaust thread stack limits (`SIGSEGV`/`SIGABRT` of `/bin/sen.elf`).
+  - **Minor Packet & Entropy Observations (Low / Info):** `xxkick` (`0x178DC`) can over-read up to 8 bytes past the `0x208`-byte packet buffer into internal `tlog` debug fields (never transmitted over USB); `xxstep2` hashes uninitialized stack tail bytes on truncated packets; and `FUN_001172b0` falls back to `srand`/`rand` for response sequence words if `RAND_bytes` fails.
+- **Overall Research Conclusion:**
+  - The CXD90201 / BIONZ XR2 platform enforces strong cryptographic separation across both hardware (OP-TEE inline eMMC encryption, eFuse-backed TrustZone sessions) and USB service layers (asymmetric RSA challenge-response gating `adjCodeLevel`). Software-only privilege escalation over USB is mitigated by design, leaving **userland UI/feature-flag research inside `appFw.so`** (such as non-hardware-dependent Cinema Line monitoring overlays) as the primary viable path for customization.
