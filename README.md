@@ -87,3 +87,23 @@ Analysis of the remaining custom Sony/Socionext kernel modules in the `ILCE-7M5`
 - **Hardware LZ77 DMA Decompressor (`ldec` / `LZDECOMP`):**
   - A dedicated hardware decompression engine (`MMIO` offsets `0x00`–`0x44`) that unpacks LZ77-compressed data streams directly into 64-bit physical RAM (`LZDECOMP_DESTADDR` `DATAL`/`DATAH`, 32-byte aligned via `LDEC_CHECK_ALIGN = 0x1F`) with hardware SRAM buffering (`LZDECOMP_SRAMLIM = 0x00FC00FB`) and command queuing (`LZDECOMP_CMDQUELIM = 0x00000808`).
   - Primarily accelerates memory image restoration during **Snapshot Boot (SSB)** resume cycles without CPU overhead.
+#### 10. Cinema Line NVRAM Identifiers (`BKID`), Properties & Remote Events (`appFw.so`)
+
+Extracting the relocation and string-lookup tables in `appFw.so` (`.rodata` / `.data.rel.ro`, `VA 0x3cbfbbc` – `0x69a87e0`) maps the exact non-volatile backup IDs (`BKID`), internal framework property IDs (`PropID`), and PTP/IP remote control event codes (`EVENT_REMOTE_*`) governing the hidden Cinema Line tools:
+
+- **Shutter Angle (`BKID` / `PropID` / Remote Event):**
+  - `BKID_APP_SETTING_SHUTTER_ANGLE`: `0x136f` (Memory Recall slot `BKID_APP_MR_SETTING_SHUTTER_ANGLE`: `0x105c`)
+  - Internal `PropID`: `0x021c667b` (referenced directly in UI/exposure controllers at `0x1982808`, `0x199d004`, `0x2639278`, `0x274ff18`)
+  - Remote Event Code: `EVENT_REMOTE_SHUTTER_ANGLE` = `0x400000f`
+- **Anamorphic De-squeeze (`BKID` / `PropID` / Remote Event):**
+  - `BKID_APP_SETTING_DE_SQUEEZE_DISP`: `0x480`
+  - `BKID_APP_EXTERN_DE_SQUEEZE_DISP`: `0x1248` (`PropID`: `0x0200a0c7`, menu descriptor `0x0200a0fe`)
+  - `BKID_APP_EXTERN_DE_SQUEEZE_LCD_MONITOR`: `0x1aed` (`PropID`: `0x0204e72b` / `0x020036b1`)
+  - Enum Values: `OFF (1.0x)` = `0x01`, `1.3x` = `0x02`, `2.0x` = `0x00`
+  - Remote Event Code: `EVENT_REMOTE_DE_SQUEEZE_RATIO` = `0x4000353`
+- **Pro Camera & Extended LUT Slots (`BKID`):**
+  - `BKID_APP_EXTERN_ASPECT_RATIO_PROCAM`: `0x1816` (`PropID`: `0x021c62aa`)
+  - `BKID_APP_EXTERN_VIDEO_FORMAT_PROCAM`: `0x1817` (`PropID`: `0x021c6375`)
+  - `BKID_APP_EXTERN_SCAN_TYPE_PROCAM`: `0x1819`
+  - Extended 50-Slot User LUT Table (`BKID_APP_USER_LUT_ATTR_OUTPUT_PROCAM0`–`49`): `0x157a` – `0x15aa` (with slot 49 at `0x11a8`), expanding beyond the standard 16-slot Alpha LUT limit.
+- **Configuration Architecture:** No plain-text feature flags exist in `/etc` or `/share`; feature availability is resolved at runtime via compiled model capability tables and RTOS/NVRAM system properties.
