@@ -69,3 +69,11 @@ Static analysis of `libsencore.so` (`VA 0xC838` – `0x183DC`) reveals that USB 
 - **Privilege Gating (`adjCodeLevel` at `VA=0x74058`):**
   - Successful RSA signature verification populates the global `adjCodeLevel` variable (`A`, `B`, or `C`), unlocking restricted handler groups (`pFunc_level_A/B/C`) such as direct physical memory read/write (`SenserIfSndPhys` / `SenserIfRcvPhys`, `dmm_alloc`), microcontroller access (`MiconAccessFunc`), and service calibration (`AdjustControlFunc`).
   - Without a valid private key signature matching `key_A/B/C_public.json`, sessions remain restricted to basic unprivileged endpoints (e.g., `ProductInfoFunc`).
+#### 8. Cross-Lineage Kernel Comparison (`ILCE-7M5` vs. `ILME-FX5` OSS)
+
+A full byte-level SHA-256 comparison across the official Sony/Socionext Linux OSS kernel trees (`arch/arm64`, `cxd90xxx.dtsi` / `cxd90201_set*.dts`, `drivers/tee`, `drivers/usb`, `drivers/mtd`, `drivers/pci`, `drivers/media`) and custom Sony modules (`cemmc-init`, `cryptoram`, `ldec`, `sio`) between **Sony Alpha 7 V (`ILCE-7M5` Ver. 2.00)** and **Cinema Line `ILME-FX5`** confirms that both models share a **99.99% identical Linux kernel and hardware security architecture**:
+
+- **Identical SoC & TrustZone Boundaries:** All Device Tree maps (`cxd90201_set*.dts`), kernel defconfigs (`cxd90201_*_defconfig`), inline eMMC crypto drivers (`cemmc-init` with identical OP-TEE TA UUIDs `7e592a35-...` and `99b6dcb3-...`), DMA crypto co-processor (`cryptoram`), and low-level register headers (`ldec`, `sio`) match byte-for-byte.
+- **Single Kernel Source Diff (`drivers/usb/gcore/usb_otgcore.c`, line 1606):**
+  - Across all compared kernel trees, only a single line differs: in `ILME-FX5`, the `usb_otgcore_select_port(port)` call inside the port-selection `ioctl` handler is commented out under internal ticket `[CPSW25-13366]` (noting that port routing on FX5 is bound directly per `devnode` rather than switched dynamically via `ioctl`).
+- **Userland / Package Differences:** Beyond the kernel, `ILME-FX5` OSS updates the multimedia stack (`GStreamer 1.26.3` vs. `1.18.6` on `ILCE-7M5`) and adds the Realtek 2.5GbE Ethernet driver (`R8125-ETHER-Driver`) alongside `libnftnl` for Cinema Line network workflows.
