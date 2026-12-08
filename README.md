@@ -1,162 +1,276 @@
-### Sony Alpha 7 V (`ILCE-7M5`) Firmware Analysis (`CXD90201` / BIONZ XR2)
+Sony Alpha 7 V (ILCE-7M5) Firmware Analysis (CXD90201 / BIONZ XR2)
+Static analysis of the decrypted Sony Alpha 7 V (ILCE-7M5) firmware (Ver. 2.00, CXD90201 / 5th-gen BIONZ XR2 SoC, decrypted via CXD90201_k0) reveals a unified cross-line application codebase shared between Alpha bodies and upcoming Cinema Line models (such as FX5 / FX6 II).
 
-Static analysis of the decrypted **Sony Alpha 7 V (`ILCE-7M5`)** firmware (`Ver. 2.00`, `CXD90201` / 5th-gen BIONZ XR2 SoC, decrypted via `CXD90201_k0`) reveals a unified cross-line application codebase shared between Alpha bodies and upcoming Cinema Line models (such as FX5 / FX6 II).
+1. Native Hardware Codec Engine (BO_ID_CODEC_XOCN & Dual MCODEC)
+Unlike 4th-gen CXD90057 bodies (where internal X-OCN RAW required an external Xilinx Zynq FPGA coprocessor, as seen in BURANO MPC-2610), the 5th-gen CXD90201 SoC integrates native X-OCN and dual media codec pipelines directly on-chip:
 
-#### 1. Native Hardware Codec Engine (`BO_ID_CODEC_XOCN` & Dual `MCODEC`)
-Unlike 4th-gen `CXD90057` bodies (where internal X-OCN RAW required an external Xilinx Zynq FPGA coprocessor, as seen in BURANO `MPC-2610`), the 5th-gen **`CXD90201`** SoC integrates native X-OCN and dual media codec pipelines directly on-chip:
-* **Dual Hardware Codecs (`AdjChkConfig.so` / `libInfraAvbbc.so`):** Exposes two independent hardware codec blocks (`MCODEC_0` and `MCODEC_1`).
-* **New Light X-OCN Profiles (`appFw.so` & `scenario/AVBB_SCN_START_VIDEO.so`):**
-  * `BO_ID_CODEC_XOCN`
-  * `SELECT_CODEC_X_OCN_LT` (standard X-OCN Light)
-  * `SELECT_CODEC_X_OCN_LL1` & `SELECT_CODEC_X_OCN_LL2` (newly introduced ultra-light 16-bit RAW tiers designed for CFexpress Type A bandwidth)
-* **Pro Broadcast & Audio Formats (`appFw.so` / `libmpr.so`):**
-  * `CODEC_CATEGORY_XAVC_MXF` & `CODEC_CATEGORY_XAVC_MPEG_HD_MXF`
-  * `SELECT_CODEC_XAVC_I` / `SELECT_CODEC_XAVC_L` / `SELECT_CODEC_MPEG_HD_422`
-  * `8K420HL`, `PRORES` references, and legacy studio HDCAM SR (`SSTP`) 10/12-bit `4:4:4` RGB / DCI XYZ profiles (`P_HQ_2048_1080_444RGB12`, `P_HQ_2048_1080_444XYZ`) in `libmpr.so`
-  * `IS_RECORD_32BIT_FLOAT_WAV_REC_ENABLE` (32-bit float audio recording support)
-* **Still X-OCN Compression (`appFw.so`):** High-speed lossless compressed RAW still modes map to the X-OCN engine internally (`STILL_RAW_FORMAT_XOCN`, `STILL_XOCN_CONT_SHOOTING`, `STILL_XOCN_HQ`).
+Dual Hardware Codecs (AdjChkConfig.so / libInfraAvbbc.so): Exposes two independent hardware codec blocks (MCODEC_0 and MCODEC_1).
 
-#### 2. Hidden Open Gate & Cinema Sensor Scan Modes (`appFw.so`)
-The sensor scan mode table in `appFw.so` includes full-sensor 3:2 Open Gate and cinema crop modes alongside standard 16:9 modes:
-* **`IMAGER_SCANMODE_FF_5K_3_2`** — Full-Frame 3:2 Open Gate readout
-* `IMAGER_SCANMODE_FF_5K_17_9` & `IMAGER_SCANMODE_FF_5K_16_9`
-* `IMAGER_SCANMODE_FF_CROP_4_5K_17_9` & `IMAGER_SCANMODE_FF_CROP_4_5K_16_9`
-* `IMAGER_SCANMODE_FF_CROP_3_8K_16_9`
-* `IMAGER_SCANMODE_S35_3_2K_16_9`
-* Cinema Line quick-menu tabs (`QUICK_MENU_LAST_TAB_PROJECT`, `QUICK_MENU_LAST_TAB_TC_MEDIA`, `QUICK_MENU_LAST_TAB_AUDIO`, `QUICK_MENU_LAST_TAB_MONITORING`) and `BKID_APP_EXTERN_ASPECT_RATIO_PROCAM`.
+New Light X-OCN Profiles (appFw.so & scenario/AVBB_SCN_START_VIDEO.so):
 
-#### 3. Hidden Cinema Monitoring Tools (`appFw.so`)
-`appFw.so` contains full Cinema Line monitoring and exposure features disabled via model feature flags on `ILCE-7M5`:
-* **Customizable False Color:** Supports both preset and manual IRE threshold levels (`FALSE_COLOR_LEVEL_MANUAL`, `FALSE_COLOR_LEVEL_PRESET`), on-screen color scale (`FALSE_COLOR_COLOR_SCALE_ENABLE`), and individual toggles for 8 color bands (`BLUE`, `CYAN`, `GREEN`, `LIGHT_BLUE`, `LIGHT_PINK`, `ORANGE`, `PINK`, `PURPLE`).
-* **Anamorphic De-squeeze:** `1.3x` and `2.0x` de-squeeze (`EXTERN_VAL_DE_SQUEEZE_DISP_1_3X`, `2_0X`) independently configurable for the LCD monitor (`EXTERN_DE_SQUEEZE_LCD_MONITOR_ON`) and HDMI output (`DE_SQUEEZE_DISP_HDMI_ON`).
-* **Shutter Angle & Pro Timecode:** Degree-based shutter angle control (`BKID_APP_SETTING_SHUTTER_ANGLE`) and full timecode generator modes (`FREERUN`/`RECRUN`, `PRESET`/`REGEN`/`CLOCK`, `DF`/`NDF`).
+BO_ID_CODEC_XOCN
 
-#### 4. Low-Level Sensor Driver Findings (`libsencore.so` / `libInfraAvbbc.so`)
-While `appFw.so` and `scenario/*.so` include the high-level UI/state definitions for `X-OCN` (`LL1`/`LL2`/`LT`) and `IMAGER_SCANMODE_FF_5K_3_2`, scanning the low-level sensor and dataflow libraries (**`libsencore.so`**, **`libInfraAvbbc.so`**, **`dataflowInfraFramework.so`**) confirms that **no `XOCN` or `5K 3:2` Open Gate sensor readout/timing tables are compiled into the `ILCE-7M5` sensor driver**.
-* Consequently, internal X-OCN RAW recording and 5K 3:2 Open Gate cannot be enabled on `ILCE-7M5` via a simple `appFw.so` menu flag patch alone, as the underlying sensor register tables are specific to Cinema Line hardware.
-* Software-level overlay tools in `appFw.so` (such as False Color or Anamorphic De-squeeze) do not depend on sensor readout timing tables and are much better candidates for future UI/flag research.
+SELECT_CODEC_X_OCN_LT (standard X-OCN Light)
 
-#### 5. USB Service Mode Architecture (`Senser v2` / `libsencore.so` / `libJiritsu.so`)
-Analysis of the USB service stack (`PID=0x336`, `Senser v2`) explains why initial handshake succeeds (`Auth OK!!`) while privileged memory commands (`readMemory`, `HASP`, `Backup`) are rejected on `CXD90201`:
-* **Core Service Daemon (`/bin/sen.elf` & `/lib/libsencore.so`):** Handles incoming USB service packets (`ParseCheck(SenserPacket const*)`, `SendResponse(SenserPacket*, PacketData*)`, `RECV_SENSER_PACKET`, `SEND_SENSER_PACKET`) and mode switching (`CUsbSvc::check_forced_senser_mode()` in `libInfraUsbCmn.so`).
-* **Command Dispatcher (`/lib/libJiritsu.so`):** Executes parsed service commands via `Jiritsu::CParserControl::ExecuteSenserCommand(OsalPacket*, ...)`.
-* **Privilege Tiers (`JET_AUTHENTICATION` & `IB_AUTH`):** While basic session handshake (`COMPLETE_AUTHENTICATION`) passes, privileged operations (`Read_Hasp`, `Regist_HaspId`, `Reset_Hasp`, and direct RAM access) are gated behind `JET_AUTHENTICATION` / `IB_AUTH` checks backed by TrustZone (`libsecvlt.so` / `libteec.so`).
-#### 6. Linux Kernel OSS & TrustZone Storage Architecture (`cemmc-init` / `cryptoram`)
+SELECT_CODEC_X_OCN_LL1 & SELECT_CODEC_X_OCN_LL2 (newly introduced ultra-light 16-bit RAW tiers designed for CFexpress Type A bandwidth)
 
-Cross-referencing the decrypted `ILCE-7M5` (Ver. 2.00) userland binaries with the official Sony/Socionext Linux OSS kernel packages (`ILCE-7M5_Ver200`) clarifies the hardware security boundaries of the **CXD90201** SoC:
+Pro Broadcast & Audio Formats (appFw.so / libmpr.so):
 
-- **Inline eMMC Hardware Encryption (`cemmc-init` / OP-TEE):**
-  - The eMMC inline crypto engine (`"cxd,crypt_emmc_init"`) operates in **AES-XTS** mode (supporting 128-bit and 256-bit dual-key pairs) with split Secure (`xts_s_pclk`) and Non-Secure (`xts_ns_pclk`) APB clock domains.
-  - During boot and Snapshot Boot (SSB) resume, the kernel driver communicates via OP-TEE with two Trusted Applications so that storage decryption keys never enter Linux kernel RAM:
-    - **XTS Controller Pseudo-TA:** `7e592a35-4637-054a-62b1-746ec079ea63` (handles `CRYPT_EMMC_PTA_CMD_INIT` and `CRYPT_EMMC_PTA_CMD_SETKEY`).
-    - **Key Derivation / Setup TA (`KEYSET_TA_UUID`):** `99b6dcb3-c8ef-43a5-8db2-9776d0dddeef` (invoked via `TA_CMD_SETKEY_EMMC = 1` with zero userland parameters to derive and load hardware-bound storage keys directly inside TrustZone).
-- **DMA Crypto Accelerator (`cryptoram` / NETSEC):**
-  - The `cryptoram` character driver (`/dev/...`, `CRYPTO_IOCTL_MAGIC = 'C'`) acts as a stateless DMA crypto co-processor built on top of the Socionext `NETSEC` engine (`NETSEC_DESC_RING_NO_ENC_RAW_TX/RX`).
-  - It accelerates AES (ECB/CBC/CTR/CCM/GCM), ChaCha20, and SHA-2/SHA-3 operations for userland libraries (`libsecvlt.so`), but holds no internal hardware keys—all keys must be supplied explicitly by the caller.
-- **TrustZone Userland Bridges:**
-  - Direct OP-TEE sessions (`TEEC_OpenSession`) in userland are isolated to five core libraries: `libsecvlt.so` (Secure Vault), `libotp.so` (eFuse / OTP memory access), `libInfraCryptCore.so`, `libbam_uipc.so` (Linux-to-RTOS IPC), and `libseteec.so` / `libckteec.so`.
+CODEC_CATEGORY_XAVC_MXF & CODEC_CATEGORY_XAVC_MPEG_HD_MXF
 
-#### 7. Senser v2 Privilege Tiers & RSA Handshake (`libsencore.so` / `NinThread`)
+SELECT_CODEC_XAVC_I / SELECT_CODEC_XAVC_L / SELECT_CODEC_MPEG_HD_422
 
-Static analysis of `libsencore.so` (`VA 0xC838` – `0x183DC`) reveals that USB service command elevation is governed by a standard asymmetric RSA challenge-response state machine rather than a simple boolean flag:
+8K420HL, PRORES references, and legacy studio HDCAM SR (SSTP) 10/12-bit 4:4:4 RGB / DCI XYZ profiles (P_HQ_2048_1080_444RGB12, P_HQ_2048_1080_444XYZ) in libmpr.so
 
-- **4-Step Challenge-Response (`NinThread` at `VA=0xC838`):**
-  - Handles the `NIN_THREAD_HOP` -> `STEP` -> `JUMP` -> `KICK` authentication sequence via `xxhop2` (`0x17964`), `xxstep2` (`0x17B38`), `xxjump2` (`0x17CEC`), and `xxkick2` (`0x178DC`).
-  - Uses OpenSSL (`RAND_bytes`, `EVP_sha256`, `EVP_PKEY_verify_recover` via `SEN_SSL_DecryptData_Using_RSA_PublicKey` at `0x18100`) to verify signatures against three bundled public RSA keys in `/share/data/`:
-    - `key_A_public.json` (`level: A`, `id: 1`, `product: ARES1` — Developer tier)
-    - `key_B_public.json` (`level: B`, `id: 2`, `product: 251HDslrDiadem` — Senior service tier)
-    - `key_C_public.json` (`level: C`, `id: 3`, `product: 251HDslrDiadem` — Standard service tier)
-- **Privilege Gating (`adjCodeLevel` at `VA=0x74058`):**
-  - Successful RSA signature verification populates the global `adjCodeLevel` variable (`A`, `B`, or `C`), unlocking restricted handler groups (`pFunc_level_A/B/C`) such as direct physical memory read/write (`SenserIfSndPhys` / `SenserIfRcvPhys`, `dmm_alloc`), microcontroller access (`MiconAccessFunc`), and service calibration (`AdjustControlFunc`).
-  - Without a valid private key signature matching `key_A/B/C_public.json`, sessions remain restricted to basic unprivileged endpoints (e.g., `ProductInfoFunc`).
-#### 8. Cross-Lineage Kernel Comparison (`ILCE-7M5` vs. `ILME-FX5` OSS)
+IS_RECORD_32BIT_FLOAT_WAV_REC_ENABLE (32-bit float audio recording support)
 
-A full byte-level SHA-256 comparison across the official Sony/Socionext Linux OSS kernel trees (`arch/arm64`, `cxd90xxx.dtsi` / `cxd90201_set*.dts`, `drivers/tee`, `drivers/usb`, `drivers/mtd`, `drivers/pci`, `drivers/media`) and custom Sony modules (`cemmc-init`, `cryptoram`, `ldec`, `sio`) between **Sony Alpha 7 V (`ILCE-7M5` Ver. 2.00)** and **Cinema Line `ILME-FX5`** confirms that both models share a **99.99% identical Linux kernel and hardware security architecture**:
+Still X-OCN Compression (appFw.so): High-speed lossless compressed RAW still modes map to the X-OCN engine internally (STILL_RAW_FORMAT_XOCN, STILL_XOCN_CONT_SHOOTING, STILL_XOCN_HQ).
 
-- **Identical SoC & TrustZone Boundaries:** All Device Tree maps (`cxd90201_set*.dts`), kernel defconfigs (`cxd90201_*_defconfig`), inline eMMC crypto drivers (`cemmc-init` with identical OP-TEE TA UUIDs `7e592a35-...` and `99b6dcb3-...`), DMA crypto co-processor (`cryptoram`), and low-level register headers (`ldec`, `sio`) match byte-for-byte.
-- **Single Kernel Source Diff (`drivers/usb/gcore/usb_otgcore.c`, line 1606):**
-  - Across all compared kernel trees, only a single line differs: in `ILME-FX5`, the `usb_otgcore_select_port(port)` call inside the port-selection `ioctl` handler is commented out under internal ticket `[CPSW25-13366]` (noting that port routing on FX5 is bound directly per `devnode` rather than switched dynamically via `ioctl`).
-- **Userland / Package Differences:** Beyond the kernel, `ILME-FX5` OSS updates the multimedia stack (`GStreamer 1.26.3` vs. `1.18.6` on `ILCE-7M5`) and adds the Realtek 2.5GbE Ethernet driver (`R8125-ETHER-Driver`) alongside `libnftnl` for Cinema Line network workflows.
-#### 9. Low-Level Peripheral Bus & Hardware Decompressor (`sio` / `ldec`)
+2. Hidden Open Gate & Cinema Sensor Scan Modes (appFw.so)
+The sensor scan mode table in appFw.so includes full-sensor 3:2 Open Gate and cinema crop modes alongside standard 16:9 modes:
 
-Analysis of the remaining custom Sony/Socionext kernel modules in the `ILCE-7M5` / `ILME-FX5` OSS packages maps out the low-level inter-chip serial bus and Snapshot Boot memory decompression blocks on **CXD90201**:
+IMAGER_SCANMODE_FF_5K_3_2 — Full-Frame 3:2 Open Gate readout
 
-- **Synchronous Serial I/O Controller (`sio` / `"cxd,sio"`):**
-  - Implements a dual-channel (`D_CH_0`, `D_CH_1`) high-speed clocked SPI/serial bus supporting baud rates from `2,048` bps up to `12 Mbps` (`PBL_SIO_BRATE_12M`), three chip-select lines (`CS0`–`CS2`), configurable clock polarity/phase, and a `256`-byte hardware FIFO (`D_REG_DATABUF` at `0x100`, control registers `0x00`–`0x50`).
-  - Exposes both an early-boot kernel API (`pbl_sio_open`, `pbl_sio_write_buffer`, `pbl_sio_read_buffer`) for Primary Boot Loader (`PBL`) peripheral initialization and a userspace character device `ioctl` interface (magic `'g'`, `SIO_MASTER_TRANSFER`) used by system services to communicate with external microcontrollers (`Micon`).
-- **Hardware LZ77 DMA Decompressor (`ldec` / `LZDECOMP`):**
-  - A dedicated hardware decompression engine (`MMIO` offsets `0x00`–`0x44`) that unpacks LZ77-compressed data streams directly into 64-bit physical RAM (`LZDECOMP_DESTADDR` `DATAL`/`DATAH`, 32-byte aligned via `LDEC_CHECK_ALIGN = 0x1F`) with hardware SRAM buffering (`LZDECOMP_SRAMLIM = 0x00FC00FB`) and command queuing (`LZDECOMP_CMDQUELIM = 0x00000808`).
-  - Primarily accelerates memory image restoration during **Snapshot Boot (SSB)** resume cycles without CPU overhead.
-#### 10. Cinema Line NVRAM Identifiers (`BKID`), Properties & Remote Events (`appFw.so`)
+IMAGER_SCANMODE_FF_5K_17_9 & IMAGER_SCANMODE_FF_5K_16_9
 
-Extracting the relocation and string-lookup tables in `appFw.so` (`.rodata` / `.data.rel.ro`, `VA 0x3cbfbbc` – `0x69a87e0`) maps the exact non-volatile backup IDs (`BKID`), internal framework property IDs (`PropID`), and PTP/IP remote control event codes (`EVENT_REMOTE_*`) governing the hidden Cinema Line tools:
+IMAGER_SCANMODE_FF_CROP_4_5K_17_9 & IMAGER_SCANMODE_FF_CROP_4_5K_16_9
 
-- **Shutter Angle (`BKID` / `PropID` / Remote Event):**
-  - `BKID_APP_SETTING_SHUTTER_ANGLE`: `0x136f` (Memory Recall slot `BKID_APP_MR_SETTING_SHUTTER_ANGLE`: `0x105c`)
-  - Internal `PropID`: `0x021c667b` (referenced directly in UI/exposure controllers at `0x1982808`, `0x199d004`, `0x2639278`, `0x274ff18`)
-  - Remote Event Code: `EVENT_REMOTE_SHUTTER_ANGLE` = `0x400000f`
-- **Anamorphic De-squeeze (`BKID` / `PropID` / Remote Event):**
-  - `BKID_APP_SETTING_DE_SQUEEZE_DISP`: `0x480`
-  - `BKID_APP_EXTERN_DE_SQUEEZE_DISP`: `0x1248` (`PropID`: `0x0200a0c7`, menu descriptor `0x0200a0fe`)
-  - `BKID_APP_EXTERN_DE_SQUEEZE_LCD_MONITOR`: `0x1aed` (`PropID`: `0x0204e72b` / `0x020036b1`)
-  - Enum Values: `OFF (1.0x)` = `0x01`, `1.3x` = `0x02`, `2.0x` = `0x00`
-  - Remote Event Code: `EVENT_REMOTE_DE_SQUEEZE_RATIO` = `0x4000353`
-- **Pro Camera & Extended LUT Slots (`BKID`):**
-  - `BKID_APP_EXTERN_ASPECT_RATIO_PROCAM`: `0x1816` (`PropID`: `0x021c62aa`)
-  - `BKID_APP_EXTERN_VIDEO_FORMAT_PROCAM`: `0x1817` (`PropID`: `0x021c6375`)
-  - `BKID_APP_EXTERN_SCAN_TYPE_PROCAM`: `0x1819`
-  - Extended 50-Slot User LUT Table (`BKID_APP_USER_LUT_ATTR_OUTPUT_PROCAM0`–`49`): `0x157a` – `0x15aa` (with slot 49 at `0x11a8`), expanding beyond the standard 16-slot Alpha LUT limit.
-- **Configuration Architecture:** No plain-text feature flags exist in `/etc` or `/share`; feature availability is resolved at runtime via compiled model capability tables and RTOS/NVRAM system properties.
-#### 11. Senser v2 Security Audit & Attack Surface Conclusions (`libsencore.so` / `libJiritsu.so`)
+IMAGER_SCANMODE_FF_CROP_3_8K_16_9
 
-Decompilation and firmware-wide cross-referencing of the USB service authentication state machine (`libsencore.so`), command execution dispatcher (`libJiritsu.so`), and USB/PTP stack establish the final security boundaries of the CXD90201 service interface:
+IMAGER_SCANMODE_S35_3_2K_16_9
 
-- **Privilege Isolation & State Machine Integrity (`libsencore.so`):**
-  - `WorkerThreadManager::onComplete` (`0xD3C4`) is the sole writer to `adjCodeLevel` (`0x74058`) and the active dispatch table pointer (`pFunc`). Any validation failure across `HOP` (JSON key ID cross-check), `STEP`, or `JUMP` (SHA-256 + RSA `verify_recover`) forces `adjCodeLevel = 0` and `pFunc = NULL`, keeping `pFunc_level_A/B/C` unreachable.
-  - All buffer copy paths across the handshake (`xxjump2` chunk accumulation, `SEN_SSL_DecryptData_Using_RSA_PublicKey`, `SEN_SSL_GenerateDigestData`, `xxkick`/`xxkick2`, and `NinThread` slot handling) are strictly bounded against heap/stack capacities and protected by stack canaries (`__stack_chk_fail`), ruling out memory-corruption RCE.
-- **External Command Dispatcher & OSAL Routing Boundary (`libJiritsu.so` / `adjstctl.elf`):**
-  - `libJiritsu.so` does not import or read `adjCodeLevel` or `pFunc` directly; service commands are routed into `libsencore.so` via `dlsym("SenserCommandIf")` inside `Jiritsu::CParserControl::ExecuteSenserCommand` (`0x12D74`).
-  - `sym.jiritsu_init` (`0x74F0`) registers `fcn.0000C01C` as a synchronous OSAL message queue callback on queue ID `0x016F0480` backed by a 20-entry command descriptor table at `0x32050` (`JIRITSU_MOUNT`, `JIRITSU_FORMAT`, etc.). Within this table, `sym.adj_cmd_set_file` (`0x9AF0`, reached via `sym.cmd_high_capacity_send_file` at `0xB9B8`) writes incoming payload data to `/tmp/jiritsu/libJit.so` and loads it via `dlopen` without an internal ELF signature check.
-  - Firmware-wide binary and string scanning across `rootfs` confirms that no unauthenticated USB/PTP stack libraries (`libInfraPtpControl.so`, `libInfraUsbCmn.so`) interface with queue `0x016F0480`, and `appFw.so` references `jiritsu` solely for UI status labels (`procam_adjchk_jiritsu_text0..9`). Only `libsencore.so` (post-`adjCodeLevel` gating) and internal adjustment/scenario daemons (`/bin/adjstctl.elf`, `libInfraAdjMedia.so`, `AVBB_SCN_*.so`) send messages to `0x016F0480`, closing the unauthenticated RCE path.
-- **Identified Implementation Findings:**
-  - **Unbounded Signature Length Allocation (Medium — DoS):** In `xxstep2` (`0x17B38`), the 32-bit signature size `V` (`*(int *)(packet + 6)`) lacks an upper bound. `NinThread` allocates `operator_new(V)` and `xxjump2` (`0x17CEC`) allocates three `VLA(V)` buffers on the thread stack, allowing an oversized `V` to exhaust thread stack limits (`SIGSEGV`/`SIGABRT` of `/bin/sen.elf`).
-  - **Minor Packet & Entropy Observations (Low / Info):** `xxkick` (`0x178DC`) can over-read up to 8 bytes past the `0x208`-byte packet buffer into internal `tlog` debug fields (never transmitted over USB and inaccessible without prior `adjCodeLevel` authentication); `xxstep2` hashes uninitialized stack tail bytes on truncated packets; and `FUN_001172b0` falls back to `srand`/`rand` for response sequence words if `RAND_bytes` fails (challenge binding remains protected by `RAND_bytes` + SHA-256/RSA).
-- **Overall Research Conclusion:**
-  - The CXD90201 / BIONZ XR2 platform enforces strong cryptographic separation across both hardware (OP-TEE inline eMMC encryption, eFuse-backed TrustZone sessions) and USB service layers (asymmetric RSA challenge-response gating `adjCodeLevel`). Software-only privilege escalation over USB is mitigated by design, leaving **userland UI/feature-flag research inside `appFw.so`** (such as non-hardware-dependent Cinema Line monitoring overlays) as the primary viable path for customization.
-#### 12. Linux Kernel Driver Security Audit (`usb/gcore`, `cryptoram`, `sio`)
+Cinema Line quick-menu tabs (QUICK_MENU_LAST_TAB_PROJECT, QUICK_MENU_LAST_TAB_TC_MEDIA, QUICK_MENU_LAST_TAB_AUDIO, QUICK_MENU_LAST_TAB_MONITORING) and BKID_APP_EXTERN_ASPECT_RATIO_PROCAM.
 
-Source-level auditing of the custom Sony/Socionext kernel modules in the `ILCE-7M5_Ver200` OSS package (`drivers/usb/gcore/`, `drivers/usb/gadget/specific_gadget/`, `cryptoram.tar`, and `sio.tar`) and kernel configuration (`cxd90201_*_defconfig`) establishes the following kernel-space boundaries:
+3. Hidden Cinema Monitoring Tools (appFw.so)
+appFw.so contains full Cinema Line monitoring and exposure features disabled via model feature flags on ILCE-7M5:
 
-- **Kernel Hardening Configuration (`cxd90201_set_defconfig`):**
-  - `# CONFIG_ARM64_PAN is not set` across all `cxd90201` kernel configurations: hardware Privileged Access Never (PAN) is disabled, allowing kernel code to directly dereference user-space virtual addresses without triggering a fault.
-- **USB Gadget Core & Specific Gadgets (`usb_gcore_setup.c`, `usbg_sen`, `usbg_still`, `usbg_storage`, `usb_extcmd`):**
-  - **Clean EP0 Control Transfer Handling:** All standard descriptor builders (`usb_gcore_desc.c`) and Microsoft OS Descriptor handlers (`setup_get_ms_descriptor`) strictly clamp response lengths using `min(ctrl->wLength, ...)` within the 512-byte `EP0_BUFSIZE` allocation.
-  - **Function Driver Isolation:** `usbg_storage` explicitly disables vendor control requests (`.vendor = NULL`), `usbg_still` restricts `EP0` class requests to bounded status/reset operations, and `usbg_sen` (`core_vendor`) performs an exact 8-byte `memcmp` against pre-registered `SETUP` descriptors without reading `EP0` data phases. No unauthenticated USB `EP0` memory corruption or kernel infoleak vectors exist in the gadget stack.
-- **`cryptoram` DMA Crypto Driver (`crypto_handle.c`, `crypto_ioctl.c`):**
-  - **Unrestricted Physical Address DMA Primitive (High — Post-Root Kernel Physical R/W):** `load_crypto_ko.sh` loads `/usr/kmod/crypto_ram.ko` without relaxing device node permissions, leaving `/dev/crypto_ram0` restricted to `root:root` (`0600`) via `devtmpfs`. However, inside `crypto_handle_set_crypto_param`, user-supplied 64-bit physical addresses (`src_phys_addr` and `dst_phys_addr`) are only checked against the 35-bit AXI bus ceiling (`BIT_ULL(35)` / `0x800000000`), with no validation that the range belongs to allocated user DMA (`dmm`) buffers. During `CRYPTO_IOCTL_EXECUTE`, the driver translates these addresses via `PHYS_TO_VA` and triggers `NETSEC` hardware DMA with caller-supplied keys (e.g., AES-CTR with a zero key), providing an arbitrary physical memory read/write primitive once `root` execution is achieved.
-  - **Kernel Memory & Slot Leaks (Low):** In `crypto_aead_request` and `crypto_skcipher_request`, allocation failures in `aead_request_alloc()` / `skcipher_request_alloc()` return `-ENOMEM` directly without freeing the previously allocated `tfm` (`crypto_alloc_aead` / `crypto_alloc_skcipher`). Additionally, session slots (`id` `0..31` in `id_handle.info`) are not tied to `struct file`, leaking slots permanently if a process exits without calling `CRYPTO_IOCTL_EXIT`.
-- **`sio` Serial Controller Driver (`sio_lin.c`):**
-  - **Direct User-Space Pointer Dereference in `ioctl` (Low / Medium — TOCTOU & Local DoS):** In `unlocked_ioctl` (`SIO_MASTER_TRANSFER`), the driver casts `arg` directly to `struct sio_xfer *` and dereferences `xfer->count`, `xfer->tx`, and `xfer->rx` without `copy_from_user`. While transfer length is safely bounded (`1 <= count <= 0x100` in `sio_is_xmit_size_over`), the absence of `CONFIG_ARM64_PAN` allows direct user pointer dereferencing to succeed on valid addresses—introducing a TOCTOU race between `NULL` checks and `copy_from_user`/`copy_to_user`—while crashing the kernel if an invalid or unmapped pointer is passed.
-`copy_from_user`/`copy_to_user`.
-#### 13. PTP/IP Control Stack Audit (`libInfraPtpControl.so`)
+Customizable False Color: Supports both preset and manual IRE threshold levels (FALSE_COLOR_LEVEL_MANUAL, FALSE_COLOR_LEVEL_PRESET), on-screen color scale (FALSE_COLOR_COLOR_SCALE_ENABLE), and individual toggles for 8 color bands (BLUE, CYAN, GREEN, LIGHT_BLUE, LIGHT_PINK, ORANGE, PINK, PURPLE).
 
-Static disassembly of `libInfraPtpControl.so` (covering standard USB/PTP PC Remote handling and the PTP/IP network transport layer) identifies the following security boundaries and memory-safety findings:
+Anamorphic De-squeeze: 1.3x and 2.0x de-squeeze (EXTERN_VAL_DE_SQUEEZE_DISP_1_3X, 2_0X) independently configurable for the LCD monitor (EXTERN_DE_SQUEEZE_LCD_MONITOR_ON) and HDMI output (DE_SQUEEZE_DISP_HDMI_ON).
 
-- **Pre-Auth Heap Buffer Overflow via IPv6 Client Address (`PtptSocketContainer`, Medium / High — CWE-122):**
-  - Upon accepting an incoming PTP/IP TCP connection (port 15740 over Wi-Fi or USB-Ethernet), `PtptConnMgrThread::GetConnectedSocketContainer` (`0x1C1F0`) retrieves the peer IP string via `PtptThreadBase::GetIpAddr` (`0x14F20` / PLT `0xE970`) and allocates a fixed `0x44`-byte (68-byte) `PtptSocketContainer` object (`operator new(0x44)` at `0x1C228`).
-  - Inside `PtptSocketContainer::PtptSocketContainer(char*, unsigned int)` (`0x19E60`), only 17 bytes (`[this + 0x21 .. this + 0x31]`) are zeroed for an IPv4 string, followed by an unbounded `memcpy(this + 0x21, ip_str, strlen(ip_str))` (`0x19EC4`–`0x19EE0`).
-  - When a client connects over **IPv6** (where a standard address string spans 24–39 characters, or up to 45 characters with a `%interface` zone ID), `memcpy` overwrites internal object fields starting at `+0x32` and overflows past the `0x44`-byte heap chunk once the IP string exceeds 35 bytes. Because this occurs during socket setup prior to `PtptConnMgrThread::procWaitInitCommand` (`0x1D780`), no authentication is required; however, payload bytes are constrained to valid IPv6 address characters (`[0-9a-fA-F:.%]`), limiting impact to heap metadata corruption / DoS rather than arbitrary binary code execution.
-- **PTP/IP Session Authentication & Data-Phase Bounds:**
-  - `PtptConnMgrThread::procWaitInitCommand` (`0x1D780`–`0x1D80C`) enforces a 3-step Sony Access Authentication handshake before accepting PTP operation requests.
-  - All other unchecked `memcpy` (`0xDA00`) call sites in `libInfraPtpControl.so` are properly bounded: `PtptMultiSessionCallBackWrapper::_OnReadCmp` (`0x1FAD4`) clamps incoming read lengths against the allocated buffer capacity (`[this + 0x38]`), and `PtptIpEe::PictureHeader` (`0x12550`) copies a fixed `0x38`-byte Live View header.
-#### 14. Firmware Update Signature Verification (`libupdatersec.so` / TrustZone RSA-3072)
+Shutter Angle & Pro Timecode: Degree-based shutter angle control (BKID_APP_SETTING_SHUTTER_ANGLE) and full timecode generator modes (FREERUN/RECRUN, PRESET/REGEN/CLOCK, DF/NDF).
 
-Disassembly of the SD-card firmware update pipeline (`libcryptfileinputupdaterapi.so` and `libupdatersec.so`) confirms that firmware image authenticity is enforced by OP-TEE TrustZone prior to decryption or flash programming:
+4. Low-Level Sensor Driver Findings (libsencore.so / libInfraAvbbc.so)
+While appFw.so and scenario/*.so include the high-level UI/state definitions for X-OCN (LL1/LL2/LT) and IMAGER_SCANMODE_FF_5K_3_2, scanning the low-level sensor and dataflow libraries (libsencore.so, libInfraAvbbc.so, dataflowInfraFramework.so) confirms that no XOCN or 5K 3:2 Open Gate sensor readout/timing tables are compiled into the ILCE-7M5 sensor driver.
 
-- **Update Pipeline Sequence (`Updater::CFirmwareDecrypter::DecryptFromFile`, `0x4B60`):**
-  1. `parseFirmwareHeader` (`0x3D28`) / `getUpdateFirmwareHeader_autodetect` (`0x39E0`) identifies the package type (`setfirm` for camera body firmware or `lensfirm` for E-mount lenses) and extracts metadata offsets.
-  2. `loadFirmwareContents` (`0x3E6C`) reads the 16-byte IV (`0x3FA8`) and the **`0x180`-byte (384-byte) RSA-3072 signature** (`0x403C`), allocates the payload buffer via `CFirmwareHandler::allocateBuffer`, and loads the encrypted firmware blob into memory.
-  3. `verifyFirmwareSignature` (`0x44D8`) → `verifyFirmwareSignature_setfirm` (`0x420C`) invokes `VerifySignature` (`0x426C`, imported from `libsecvlt.so` / OP-TEE Secure Vault) over the signed header and payload descriptor (`size + 0x10`). Execution halts immediately with `"Signature Verification Error"` (`0x50B5`) and throws a C++ exception (`__cxa_throw`) unless `VerifySignature` returns `0`.
-  4. Only after signature verification succeeds does `decryptFirmware` (`0x48C4`) invoke `iCrypt_DecryptData` (via `libsecvlt.so`) followed by `checkSumAndRemoveBlockHeader` (`0x48E0`).
-- **Pre-Verification Integer Wrap Observation (Low — Local Updater DoS):**
-  - Inside `loadFirmwareContents` (`0x40BC`–`0x40C4`), the 32-bit payload size read from the unverified `BODYDATA.DAT` header (`[this + 0x234]`) undergoes a 32-bit addition (`add w1, w1, 0x10`) before calling `CFirmwareHandler::allocateBuffer`. An oversized header value (`>= 0xFFFFFFF0`) wraps to `0..15` bytes; because the subsequent read length calculation (`0x40EC`–`0x40F4`) performs the identical 32-bit wrap (`add w2, w2, 0x10`), this does not cause a heap buffer overflow, resulting only in a local updater error / DoS on a crafted `BODYDATA.DAT` placed on the SD card.
+Consequently, internal X-OCN RAW recording and 5K 3:2 Open Gate cannot be enabled on ILCE-7M5 via a simple appFw.so menu flag patch alone, as the underlying sensor register tables are specific to Cinema Line hardware.
+
+Software-level overlay tools in appFw.so (such as False Color or Anamorphic De-squeeze) do not depend on sensor readout timing tables and are much better candidates for future UI/flag research.
+
+5. USB Service Mode Architecture (Senser v2 / libsencore.so / libJiritsu.so)
+Analysis of the USB service stack (PID=0x336, Senser v2) explains why initial handshake succeeds (Auth OK!!) while privileged memory commands (readMemory, HASP, Backup) are rejected on CXD90201:
+
+Core Service Daemon (/bin/sen.elf & /lib/libsencore.so): Handles incoming USB service packets (ParseCheck(SenserPacket const*), SendResponse(SenserPacket*, PacketData*), RECV_SENSER_PACKET, SEND_SENSER_PACKET) and mode switching (CUsbSvc::check_forced_senser_mode() in libInfraUsbCmn.so).
+
+Command Dispatcher (/lib/libJiritsu.so): Executes parsed service commands via Jiritsu::CParserControl::ExecuteSenserCommand(OsalPacket*, ...).
+
+Privilege Tiers (JET_AUTHENTICATION & IB_AUTH): While basic session handshake (COMPLETE_AUTHENTICATION) passes, privileged operations (Read_Hasp, Regist_HaspId, Reset_Hasp, and direct RAM access) are gated behind JET_AUTHENTICATION / IB_AUTH checks backed by TrustZone (libsecvlt.so / libteec.so).
+
+6. Linux Kernel OSS & TrustZone Storage Architecture (cemmc-init / cryptoram)
+Cross-referencing the decrypted ILCE-7M5 (Ver. 2.00) userland binaries with the official Sony/Socionext Linux OSS kernel packages (ILCE-7M5_Ver200) clarifies the hardware security boundaries of the CXD90201 SoC:
+
+Inline eMMC Hardware Encryption (cemmc-init / OP-TEE):
+
+The eMMC inline crypto engine ("cxd,crypt_emmc_init") operates in AES-XTS mode (supporting 128-bit and 256-bit dual-key pairs) with split Secure (xts_s_pclk) and Non-Secure (xts_ns_pclk) APB clock domains.
+
+During boot and Snapshot Boot (SSB) resume, the kernel driver communicates via OP-TEE with two Trusted Applications so that storage decryption keys never enter Linux kernel RAM:
+
+XTS Controller Pseudo-TA: 7e592a35-4637-054a-62b1-746ec079ea63 (handles CRYPT_EMMC_PTA_CMD_INIT and CRYPT_EMMC_PTA_CMD_SETKEY).
+
+Key Derivation / Setup TA (KEYSET_TA_UUID): 99b6dcb3-c8ef-43a5-8db2-9776d0dddeef (invoked via TA_CMD_SETKEY_EMMC = 1 with zero userland parameters to derive and load hardware-bound storage keys directly inside TrustZone).
+
+DMA Crypto Accelerator (cryptoram / NETSEC):
+
+The cryptoram character driver (/dev/..., CRYPTO_IOCTL_MAGIC = 'C') acts as a stateless DMA crypto co-processor built on top of the Socionext NETSEC engine (NETSEC_DESC_RING_NO_ENC_RAW_TX/RX).
+
+It accelerates AES (ECB/CBC/CTR/CCM/GCM), ChaCha20, and SHA-2/SHA-3 operations for userland libraries (libsecvlt.so), but holds no internal hardware keys—all keys must be supplied explicitly by the caller.
+
+TrustZone Userland Bridges:
+
+Direct OP-TEE sessions (TEEC_OpenSession) in userland are isolated to five core libraries: libsecvlt.so (Secure Vault), libotp.so (eFuse / OTP memory access), libInfraCryptCore.so, libbam_uipc.so (Linux-to-RTOS IPC), and libseteec.so / libckteec.so.
+
+7. Senser v2 Privilege Tiers & RSA Handshake (libsencore.so / NinThread)
+Static analysis of libsencore.so (VA 0xC838 – 0x183DC) reveals that USB service command elevation is governed by a standard asymmetric RSA challenge-response state machine rather than a simple boolean flag:
+
+4-Step Challenge-Response (NinThread at VA=0xC838):
+
+Handles the NIN_THREAD_HOP -> STEP -> JUMP -> KICK authentication sequence via xxhop2 (0x17964), xxstep2 (0x17B38), xxjump2 (0x17CEC), and xxkick2 (0x178DC).
+
+Uses OpenSSL (RAND_bytes, EVP_sha256, EVP_PKEY_verify_recover via SEN_SSL_DecryptData_Using_RSA_PublicKey at 0x18100) to verify signatures against three bundled public RSA keys in /share/data/:
+
+key_A_public.json (level: A, id: 1, product: ARES1 — Developer tier)
+
+key_B_public.json (level: B, id: 2, product: 251HDslrDiadem — Senior service tier)
+
+key_C_public.json (level: C, id: 3, product: 251HDslrDiadem — Standard service tier)
+
+Privilege Gating (adjCodeLevel at VA=0x74058):
+
+Successful RSA signature verification populates the global adjCodeLevel variable (A, B, or C), unlocking restricted handler groups (pFunc_level_A/B/C) such as direct physical memory read/write (SenserIfSndPhys / SenserIfRcvPhys, dmm_alloc), microcontroller access (MiconAccessFunc), and service calibration (AdjustControlFunc).
+
+Without a valid private key signature matching key_A/B/C_public.json, sessions remain restricted to basic unprivileged endpoints (e.g., ProductInfoFunc).
+
+8. Cross-Lineage Kernel Comparison (ILCE-7M5 vs. ILME-FX5 OSS)
+A full byte-level SHA-256 comparison across the official Sony/Socionext Linux OSS kernel trees (arch/arm64, cxd90xxx.dtsi / cxd90201_set*.dts, drivers/tee, drivers/usb, drivers/mtd, drivers/pci, drivers/media) and custom Sony modules (cemmc-init, cryptoram, ldec, sio) between Sony Alpha 7 V (ILCE-7M5 Ver. 2.00) and Cinema Line ILME-FX5 confirms that both models share a 99.99% identical Linux kernel and hardware security architecture:
+
+Identical SoC & TrustZone Boundaries: All Device Tree maps (cxd90201_set*.dts), kernel defconfigs (cxd90201_*_defconfig), inline eMMC crypto drivers (cemmc-init with identical OP-TEE TA UUIDs 7e592a35-... and 99b6dcb3-...), DMA crypto co-processor (cryptoram), and low-level register headers (ldec, sio) match byte-for-byte.
+
+Single Kernel Source Diff (drivers/usb/gcore/usb_otgcore.c, line 1606):
+
+Across all compared kernel trees, only a single line differs: in ILME-FX5, the usb_otgcore_select_port(port) call inside the port-selection ioctl handler is commented out under internal ticket [CPSW25-13366] (noting that port routing on FX5 is bound directly per devnode rather than switched dynamically via ioctl).
+
+Userland / Package Differences: Beyond the kernel, ILME-FX5 OSS updates the multimedia stack (GStreamer 1.26.3 vs. 1.18.6 on ILCE-7M5) and adds the Realtek 2.5GbE Ethernet driver (R8125-ETHER-Driver) alongside libnftnl for Cinema Line network workflows.
+
+9. Low-Level Peripheral Bus & Hardware Decompressor (sio / ldec)
+Analysis of the remaining custom Sony/Socionext kernel modules in the ILCE-7M5 / ILME-FX5 OSS packages maps out the low-level inter-chip serial bus and Snapshot Boot memory decompression blocks on CXD90201:
+
+Synchronous Serial I/O Controller (sio / "cxd,sio"):
+
+Implements a dual-channel (D_CH_0, D_CH_1) high-speed clocked SPI/serial bus supporting baud rates from 2,048 bps up to 12 Mbps (PBL_SIO_BRATE_12M), three chip-select lines (CS0–CS2), configurable clock polarity/phase, and a 256-byte hardware FIFO (D_REG_DATABUF at 0x100, control registers 0x00–0x50).
+
+Exposes both an early-boot kernel API (pbl_sio_open, pbl_sio_write_buffer, pbl_sio_read_buffer) for Primary Boot Loader (PBL) peripheral initialization and a userspace character device ioctl interface (magic 'g', SIO_MASTER_TRANSFER) used by system services to communicate with external microcontrollers (Micon).
+
+Hardware LZ77 DMA Decompressor (ldec / LZDECOMP):
+
+A dedicated hardware decompression engine (MMIO offsets 0x00–0x44) that unpacks LZ77-compressed data streams directly into 64-bit physical RAM (LZDECOMP_DESTADDR DATAL/DATAH, 32-byte aligned via LDEC_CHECK_ALIGN = 0x1F) with hardware SRAM buffering (LZDECOMP_SRAMLIM = 0x00FC00FB) and command queuing (LZDECOMP_CMDQUELIM = 0x00000808).
+
+Primarily accelerates memory image restoration during Snapshot Boot (SSB) resume cycles without CPU overhead.
+
+10. Cinema Line NVRAM Identifiers (BKID), Properties & Remote Events (appFw.so)
+Extracting the relocation and string-lookup tables in appFw.so (.rodata / .data.rel.ro, VA 0x3cbfbbc – 0x69a87e0) maps the exact non-volatile backup IDs (BKID), internal framework property IDs (PropID), and PTP/IP remote control event codes (EVENT_REMOTE_*) governing the hidden Cinema Line tools:
+
+Shutter Angle (BKID / PropID / Remote Event):
+
+BKID_APP_SETTING_SHUTTER_ANGLE: 0x136f (Memory Recall slot BKID_APP_MR_SETTING_SHUTTER_ANGLE: 0x105c)
+
+Internal PropID: 0x021c667b (referenced directly in UI/exposure controllers at 0x1982808, 0x199d004, 0x2639278, 0x274ff18)
+
+Remote Event Code: EVENT_REMOTE_SHUTTER_ANGLE = 0x400000f
+
+Anamorphic De-squeeze (BKID / PropID / Remote Event):
+
+BKID_APP_SETTING_DE_SQUEEZE_DISP: 0x480
+
+BKID_APP_EXTERN_DE_SQUEEZE_DISP: 0x1248 (PropID: 0x0200a0c7, menu descriptor 0x0200a0fe)
+
+BKID_APP_EXTERN_DE_SQUEEZE_LCD_MONITOR: 0x1aed (PropID: 0x0204e72b / 0x020036b1)
+
+Enum Values: OFF (1.0x) = 0x01, 1.3x = 0x02, 2.0x = 0x00
+
+Remote Event Code: EVENT_REMOTE_DE_SQUEEZE_RATIO = 0x4000353
+
+Pro Camera & Extended LUT Slots (BKID):
+
+BKID_APP_EXTERN_ASPECT_RATIO_PROCAM: 0x1816 (PropID: 0x021c62aa)
+
+BKID_APP_EXTERN_VIDEO_FORMAT_PROCAM: 0x1817 (PropID: 0x021c6375)
+
+BKID_APP_EXTERN_SCAN_TYPE_PROCAM: 0x1819
+
+Extended 50-Slot User LUT Table (BKID_APP_USER_LUT_ATTR_OUTPUT_PROCAM0–49): 0x157a – 0x15aa (with slot 49 at 0x11a8), expanding beyond the standard 16-slot Alpha LUT limit.
+
+Configuration Architecture: No plain-text feature flags exist in /etc or /share; feature availability is resolved at runtime via compiled model capability tables and RTOS/NVRAM system properties.
+
+11. Senser v2 Security Audit & Attack Surface Conclusions (libsencore.so / libJiritsu.so)
+Decompilation and firmware-wide cross-referencing of the USB service authentication state machine (libsencore.so), command execution dispatcher (libJiritsu.so), and USB/PTP stack establish the final security boundaries of the CXD90201 service interface:
+
+Privilege Isolation & State Machine Integrity (libsencore.so):
+
+WorkerThreadManager::onComplete (0xD3C4) is the sole writer to adjCodeLevel (0x74058) and the active dispatch table pointer (pFunc). Any validation failure across HOP (JSON key ID cross-check), STEP, or JUMP (SHA-256 + RSA verify_recover) forces adjCodeLevel = 0 and pFunc = NULL, keeping pFunc_level_A/B/C unreachable.
+
+All buffer copy paths across the handshake (xxjump2 chunk accumulation, SEN_SSL_DecryptData_Using_RSA_PublicKey, SEN_SSL_GenerateDigestData, xxkick/xxkick2, and NinThread slot handling) are strictly bounded against heap/stack capacities and protected by stack canaries (__stack_chk_fail), ruling out memory-corruption RCE.
+
+External Command Dispatcher & OSAL Routing Boundary (libJiritsu.so / adjstctl.elf):
+
+libJiritsu.so does not import or read adjCodeLevel or pFunc directly; service commands are routed into libsencore.so via dlsym("SenserCommandIf") inside Jiritsu::CParserControl::ExecuteSenserCommand (0x12D74).
+
+sym.jiritsu_init (0x74F0) registers fcn.0000C01C as a synchronous OSAL message queue callback on queue ID 0x016F0480 backed by a 20-entry command descriptor table at 0x32050 (JIRITSU_MOUNT, JIRITSU_FORMAT, etc.). Within this table, sym.adj_cmd_set_file (0x9AF0, reached via sym.cmd_high_capacity_send_file at 0xB9B8) writes incoming payload data to /tmp/jiritsu/libJit.so and loads it via dlopen without an internal ELF signature check.
+
+Firmware-wide binary and string scanning across rootfs confirms that no unauthenticated USB/PTP stack libraries (libInfraPtpControl.so, libInfraUsbCmn.so) interface with queue 0x016F0480, and appFw.so references jiritsu solely for UI status labels (procam_adjchk_jiritsu_text0..9). Only libsencore.so (post-adjCodeLevel gating) and internal adjustment/scenario daemons (/bin/adjstctl.elf, libInfraAdjMedia.so, AVBB_SCN_*.so) send messages to 0x016F0480, closing the unauthenticated RCE path.
+
+Identified Implementation Findings:
+
+Unbounded Signature Length Allocation (Medium — DoS): In xxstep2 (0x17B38), the 32-bit signature size V (*(int *)(packet + 6)) lacks an upper bound. NinThread allocates operator_new(V) and xxjump2 (0x17CEC) allocates three VLA(V) buffers on the thread stack, allowing an oversized V to exhaust thread stack limits (SIGSEGV/SIGABRT of /bin/sen.elf).
+
+Minor Packet & Entropy Observations (Low / Info): xxkick (0x178DC) can over-read up to 8 bytes past the 0x208-byte packet buffer into internal tlog debug fields (never transmitted over USB and inaccessible without prior adjCodeLevel authentication); xxstep2 hashes uninitialized stack tail bytes on truncated packets; and FUN_001172b0 falls back to srand/rand for response sequence words if RAND_bytes fails (challenge binding remains protected by RAND_bytes + SHA-256/RSA).
+
+Overall Research Conclusion:
+
+The CXD90201 / BIONZ XR2 platform enforces strong cryptographic separation across both hardware (OP-TEE inline eMMC encryption, eFuse-backed TrustZone sessions) and USB service layers (asymmetric RSA challenge-response gating adjCodeLevel). Software-only privilege escalation over USB is mitigated by design, leaving userland UI/feature-flag research inside appFw.so (such as non-hardware-dependent Cinema Line monitoring overlays) as the primary viable path for customization.
+
+12. Linux Kernel Driver Security Audit (usb/gcore, cryptoram, ldec, sio)
+Source-level auditing of the custom Sony/Socionext kernel modules in the ILCE-7M5_Ver200 OSS package (drivers/usb/gcore/, drivers/usb/gadget/specific_gadget/, cryptoram.tar, ldec, and sio.tar) and kernel configuration (cxd90201_*_defconfig) establishes the following kernel-space boundaries:
+
+Kernel Hardening Configuration (cxd90201_set_defconfig):
+
+# CONFIG_ARM64_PAN is not set across all cxd90201 kernel configurations: hardware Privileged Access Never (PAN) is disabled, allowing kernel code to directly dereference user-space virtual addresses without triggering a fault.
+
+USB Gadget Core & Specific Gadgets (usb_gcore_setup.c, usbg_sen, usbg_still, usbg_storage, usb_extcmd):
+
+Clean EP0 Control Transfer Handling: All standard descriptor builders (usb_gcore_desc.c) and Microsoft OS Descriptor handlers (setup_get_ms_descriptor) strictly clamp response lengths using min(ctrl->wLength, ...) within the 512-byte EP0_BUFSIZE allocation.
+
+Function Driver Isolation: usbg_storage explicitly disables vendor control requests (.vendor = NULL), usbg_still restricts EP0 class requests to bounded status/reset operations, and usbg_sen (core_vendor) performs an exact 8-byte memcmp against pre-registered SETUP descriptors without reading EP0 data phases. No unauthenticated USB EP0 memory corruption or kernel infoleak vectors exist in the gadget stack.
+
+cryptoram DMA Crypto Driver (crypto_handle.c, crypto_ioctl.c):
+
+Unrestricted Physical Address DMA Primitive (High — Post-Root Kernel Physical R/W): load_crypto_ko.sh only runs insmod /usr/kmod/crypto_ram.ko (no chmod), so /dev/crypto_ram0 is created with 0600 (root:root) permissions via devtmpfs. Inside crypto_handle_set_crypto_param, user-supplied 64-bit physical addresses (src_phys_addr and dst_phys_addr) are only checked against the 35-bit AXI bus ceiling (BIT_ULL(35) / 0x800000000), with no validation that the range belongs to allocated user DMA (dmm) buffers. During CRYPTO_IOCTL_EXECUTE, the driver translates these addresses via PHYS_TO_VA and triggers NETSEC hardware DMA with caller-supplied keys (e.g., AES-CTR with a zero key), providing an arbitrary physical memory read/write primitive once root execution is achieved.
+
+Kernel Memory & Slot Leaks (Low): In crypto_aead_request and crypto_skcipher_request, allocation failures in aead_request_alloc() / skcipher_request_alloc() return -ENOMEM directly without freeing the previously allocated tfm (crypto_alloc_aead / crypto_alloc_skcipher). Additionally, session slots (id 0..31 in id_handle.info) are not tied to struct file, leaking slots permanently if a process exits without calling CRYPTO_IOCTL_EXIT.
+
+ldec.ko Hardware Decompressor (ldec_drv.c):
+
+Arbitrary Physical Kernel Write (High — Post-Root Kernel Physical Write): The ldec driver (/dev/ldec) is registered via misc_register without a .mode field, so devtmpfs creates the device node with default 0600 (root:root) permissions. The ioctl(LDEC_DECOMPRESS) handler accepts a 64-bit physical address param.dst_phys (mem_st_adr <= dst_phys <= mem_st_adr + mem_size) without verifying that the range belongs to a user DMA buffer (dmm). The driver writes this address directly into the LZDECOMP_DESTADDR hardware register and decompresses an LZ77 stream into it, providing an arbitrary physical kernel write primitive once root execution is achieved.
+
+sio Serial Controller Driver (sio_lin.c):
+
+Direct User-Space Pointer Dereference in ioctl (Low / Medium — TOCTOU & Local DoS): In unlocked_ioctl (SIO_MASTER_TRANSFER), the driver casts arg directly to struct sio_xfer * and dereferences xfer->count, xfer->tx, and xfer->rx without copy_from_user. While transfer length is safely bounded (1 <= count <= 0x100 in sio_is_xmit_size_over), the absence of CONFIG_ARM64_PAN allows direct user pointer dereferencing to succeed on valid addresses—introducing a TOCTOU race between NULL checks and copy_from_user/copy_to_user—while crashing the kernel if an invalid or unmapped pointer is passed.
+
+13. PTP/IP Control Stack Audit (libInfraPtpControl.so & libInfraRemote.so)
+Static disassembly of libInfraPtpControl.so and libInfraRemote.so (covering standard USB/PTP PC Remote handling, the PTP/IP network transport layer, and the UPnP/HTTP remote stack) identifies the following security boundaries and memory-safety findings:
+
+Pre-Auth Heap Buffer Overflow via IPv6 Client Address (PtptSocketContainer, Medium / High — CWE-122):
+
+Upon accepting an incoming PTP/IP TCP connection (port 15740 over Wi-Fi or USB-Ethernet), PtptConnMgrThread::GetConnectedSocketContainer (0x1C1F0) retrieves the peer IP string via PtptThreadBase::GetIpAddr (0x14F20 / PLT 0xE970) and allocates a fixed 0x44-byte (68-byte) PtptSocketContainer object (operator new(0x44) at 0x1C228).
+
+Inside PtptSocketContainer::PtptSocketContainer(char*, unsigned int) (0x19E60), only 17 bytes ([this + 0x21 .. this + 0x31]) are zeroed for an IPv4 string, followed by an unbounded memcpy(this + 0x21, ip_str, strlen(ip_str)) (0x19EC4–0x19EE0).
+
+When a client connects over IPv6 (where a standard address string spans 24–39 characters, or up to 45 characters with a %interface zone ID), memcpy overwrites internal object fields starting at +0x32 and overflows past the 0x44-byte heap chunk once the IP string exceeds 35 bytes. Because this occurs during socket setup prior to PtptConnMgrThread::procWaitInitCommand (0x1D780), no authentication is required; however, payload bytes are constrained to valid IPv6 address characters ([0-9a-fA-F:.%]), limiting impact to heap metadata corruption / DoS rather than arbitrary binary code execution.
+
+Pre-Auth Heap Buffer Overflow via Init_Event_Request Event Length (PtptConnMgrThread::receiveInitEventRequest, Medium / High — CWE-122):
+
+During PTP/IP Init_Event_Request handling, the 4-byte event length (w21) is read from the socket (fcn.0000e390 → 0x15C50) and passed to OnReadCmp (0x1A03C), which calls the registered transport callback with w1 = w21. The data is read into a 68-byte PtptSocketContainer object (operator new(0x44) at 0x1D2F0).
+
+There is no check that w21 <= 68 before the read. If a client sends w21 > 68, the read overflows the heap chunk, resulting in a Pre-Auth Heap Overflow. Unlike the IPv6 vector, w21 is an arbitrary 32-bit value, making this a more powerful primitive (potential RCE or heap corruption/DoS).
+
+PTP/IP Session Authentication & Data-Phase Bounds:
+
+PtptConnMgrThread::procWaitInitCommand (0x1D780–0x1D80C) enforces a 3-step Sony Access Authentication handshake before accepting PTP operation requests.
+
+All other unchecked memcpy (0xDA00) call sites in libInfraPtpControl.so are properly bounded: PtptMultiSessionCallBackWrapper::_OnReadCmp (0x1FAD4) clamps incoming read lengths against the allocated buffer capacity ([this + 0x38]), and PtptIpEe::PictureHeader (0x12550) copies a fixed 0x38-byte Live View header.
+
+libInfraRemote.so (PTP/IP and HTTP Remote Stack):
+
+Static analysis of libInfraRemote.so (PTP/IP, UPnP, HTTP streaming) found no memory-safety vulnerabilities in the audited functions:
+
+ContentHandlerImpl::Open (0xA6BE8): no strcpy/sprintf/memcpy; pPath is passed to a virtual validation method (vtable[0x18]) that checks the path relative to DocRoot.
+
+InfraRemoteDebugCmd::exec (0x9A58): only copies argument pointers and uses strcmp for command comparison; no overflow.
+
+actionRequestFirmwareUpdateCheck (0x96A58): firmware update mode is gated by MrpwSessionManager::IsSessionOpened(sessionId) (0xAC368), which is called before any update transition, preventing unauthenticated firmware update triggers.
+
+14. Firmware Update Signature Verification (libupdatersec.so / TrustZone RSA-3072)
+Disassembly of the SD-card firmware update pipeline (libcryptfileinputupdaterapi.so and libupdatersec.so) confirms that firmware image authenticity is enforced by OP-TEE TrustZone prior to decryption or flash programming:
+
+Update Pipeline Sequence (Updater::CFirmwareDecrypter::DecryptFromFile, 0x4B60):
+
+parseFirmwareHeader (0x3D28) / getUpdateFirmwareHeader_autodetect (0x39E0) identifies the package type (setfirm for camera body firmware or lensfirm for E-mount lenses) and extracts metadata offsets.
+
+loadFirmwareContents (0x3E6C) reads the 16-byte IV (0x3FA8) and the 0x180-byte (384-byte) RSA-3072 signature (0x403C), allocates the payload buffer via CFirmwareHandler::allocateBuffer, and loads the encrypted firmware blob into memory.
+
+verifyFirmwareSignature (0x44D8) → verifyFirmwareSignature_setfirm (0x420C) invokes VerifySignature (0x426C, imported from libsecvlt.so / OP-TEE Secure Vault) over the signed header and payload descriptor (size + 0x10). Execution halts immediately with "Signature Verification Error" (0x50B5) and throws a C++ exception (__cxa_throw) unless VerifySignature returns 0.
+
+Only after signature verification succeeds does decryptFirmware (0x48C4) invoke iCrypt_DecryptData (via libsecvlt.so) followed by checkSumAndRemoveBlockHeader (0x48E0).
+
+Pre-Verification Integer Wrap Observation (Low — Local Updater DoS):
+
+Inside loadFirmwareContents (0x40BC–0x40C4), the 32-bit payload size read from the unverified BODYDATA.DAT header ([this + 0x234]) undergoes a 32-bit addition (add w1, w1, 0x10) before calling CFirmwareHandler::allocateBuffer. An oversized header value (>= 0xFFFFFFF0) wraps to 0..15 bytes; because the subsequent read length calculation (0x40EC–0x40F4) performs the identical 32-bit wrap (add w2, w2, 0x10), this does not cause a heap buffer overflow, resulting only in a local updater error / DoS on a crafted BODYDATA.DAT placed on the SD card. The header itself is signed (RSA-3072 via SKD_Verify) and verified before firmware_size is read, so this value cannot be attacker-controlled without a valid Sony private key.
