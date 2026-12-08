@@ -41,3 +41,31 @@ Analysis of the USB service stack (`PID=0x336`, `Senser v2`) explains why initia
 * **Core Service Daemon (`/bin/sen.elf` & `/lib/libsencore.so`):** Handles incoming USB service packets (`ParseCheck(SenserPacket const*)`, `SendResponse(SenserPacket*, PacketData*)`, `RECV_SENSER_PACKET`, `SEND_SENSER_PACKET`) and mode switching (`CUsbSvc::check_forced_senser_mode()` in `libInfraUsbCmn.so`).
 * **Command Dispatcher (`/lib/libJiritsu.so`):** Executes parsed service commands via `Jiritsu::CParserControl::ExecuteSenserCommand(OsalPacket*, ...)`.
 * **Privilege Tiers (`JET_AUTHENTICATION` & `IB_AUTH`):** While basic session handshake (`COMPLETE_AUTHENTICATION`) passes, privileged operations (`Read_Hasp`, `Regist_HaspId`, `Reset_Hasp`, and direct RAM access) are gated behind `JET_AUTHENTICATION` / `IB_AUTH` checks backed by TrustZone (`libsecvlt.so` / `libteec.so`).
+#### 6. Linux Kernel OSS & TrustZone Storage Architecture (`cemmc-init` / `cryptoram`)
+
+Cross-referencing the decrypted `ILCE-7M5` (Ver. 2.00) userland binaries with the official Sony/Socionext Linux OSS kernel packages (`ILCE-7M5_Ver200`) clarifies the hardware security boundaries of the **CXD90201** SoC:
+
+- **Inline eMMC Hardware Encryption (`cemmc-init` / OP-TEE):**
+  - The eMMC inline crypto engine (`"cxd,crypt_emmc_init"`) operates in **AES-XTS** mode (supporting 128-bit and 256-bit dual-key pairs) with split Secure (`xts_s_pclk`) and Non-Secure (`xts_ns_pclk`) APB clock domains.
+  - During boot and Snapshot Boot (SSB) resume, the kernel driver communicates via OP-TEE with two Trusted Applications so that storage decryption keys never enter Linux kernel RAM:
+    - **XTS Controller Pseudo-TA:** `7e592a35-4637-054a-62b1-746ec079ea63` (handles `CRYPT_EMMC_PTA_CMD_INIT` and `CRYPT_EMMC_PTA_CMD_SETKEY`).
+    - **Key Derivation / Setup TA (`KEYSET_TA_UUID`):** `99b6dcb3-c8ef-43a5-8db2-9776d0dddeef` (invoked via `TA_CMD_SETKEY_EMMC = 1` with zero userland parameters to derive and load hardware-bound storage keys directly inside TrustZone).
+- **DMA Crypto Accelerator (`cryptoram` / NETSEC):**
+  - The `cryptoram` character driver (`/dev/...`, `CRYPTO_IOCTL_MAGIC = 'C'`) acts as a stateless DMA crypto co-processor built on top of the Socionext `NETSEC` engine (`NETSEC_DESC_RING_NO_ENC_RAW_TX/RX`).
+  - It accelerates AES (ECB/CBC/CTR/CCM/GCM), ChaCha20, and SHA-2/SHA-3 operations for userland libraries (`libsecvlt.so`), but holds no internal hardware keys—all keys must be supplied explicitly by the caller.
+- **TrustZone Userland Bridges:**
+  - Direct OP-TEE sessions (`TEEC_OpenSession`) in userland are isolated to five core libraries: `libsecvlt.so` (Secure Vault), `libotp.so` (eFuse / OTP memory access), `libInfraCryptCore.so`, `libbam_uipc.so` (Linux-to-RTOS IPC), and `libseteec.so` / `libckteec.so`.
+
+#### 7. Senser v2 Privilege Tiers & RSA Handshake (`libsencore.so` / `NinThread`)
+
+Static analysis of `libsencore.so` (`VA 0xC838` – `0x183DC`) reveals that USB service command elevation is governed by a standard asymmetric RSA challenge-response state machine rather than a simple boolean flag:
+
+- **4-Step Challenge-Response (`NinThread` at `VA=0xC838`):**
+  - Handles the `NIN_THREAD_HOP` -> `STEP` -> `JUMP` -> `KICK` authentication sequence via `xxhop2` (`0x17964`), `xxstep2` (`0x17B38`), `xxjump2` (`0x17CEC`), and `xxkick2` (`0x178DC`).
+  - Uses OpenSSL (`RAND_bytes`, `EVP_sha256`, `EVP_PKEY_verify_recover` via `SEN_SSL_DecryptData_Using_RSA_PublicKey` at `0x18100`) to verify signatures against three bundled public RSA keys in `/share/data/`:
+    - `key_A_public.json` (`level: A`, `id: 1`, `product: ARES1` — Developer tier)
+    - `key_B_public.json` (`level: B`, `id: 2`, `product: 251HDslrDiadem` — Senior service tier)
+    - `key_C_public.json` (`level: C`, `id: 3`, `product: 251HDslrDiadem` — Standard service tier)
+- **Privilege Gating (`adjCodeLevel` at `VA=0x74058`):**
+  - Successful RSA signature verification populates the global `adjCodeLevel` variable (`A`, `B`, or `C`), unlocking restricted handler groups (`pFunc_level_A/B/C`) such as direct physical memory read/write (`SenserIfSndPhys` / `SenserIfRcvPhys`, `dmm_alloc`), microcontroller access (`MiconAccessFunc`), and service calibration (`AdjustControlFunc`).
+  - Without a valid private key signature matching `key_A/B/C_public.json`, sessions remain restricted to basic unprivileged endpoints (e.g., `ProductInfoFunc`).
