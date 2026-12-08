@@ -77,3 +77,13 @@ A full byte-level SHA-256 comparison across the official Sony/Socionext Linux OS
 - **Single Kernel Source Diff (`drivers/usb/gcore/usb_otgcore.c`, line 1606):**
   - Across all compared kernel trees, only a single line differs: in `ILME-FX5`, the `usb_otgcore_select_port(port)` call inside the port-selection `ioctl` handler is commented out under internal ticket `[CPSW25-13366]` (noting that port routing on FX5 is bound directly per `devnode` rather than switched dynamically via `ioctl`).
 - **Userland / Package Differences:** Beyond the kernel, `ILME-FX5` OSS updates the multimedia stack (`GStreamer 1.26.3` vs. `1.18.6` on `ILCE-7M5`) and adds the Realtek 2.5GbE Ethernet driver (`R8125-ETHER-Driver`) alongside `libnftnl` for Cinema Line network workflows.
+#### 9. Low-Level Peripheral Bus & Hardware Decompressor (`sio` / `ldec`)
+
+Analysis of the remaining custom Sony/Socionext kernel modules in the `ILCE-7M5` / `ILME-FX5` OSS packages maps out the low-level inter-chip serial bus and Snapshot Boot memory decompression blocks on **CXD90201**:
+
+- **Synchronous Serial I/O Controller (`sio` / `"cxd,sio"`):**
+  - Implements a dual-channel (`D_CH_0`, `D_CH_1`) high-speed clocked SPI/serial bus supporting baud rates from `2,048` bps up to `12 Mbps` (`PBL_SIO_BRATE_12M`), three chip-select lines (`CS0`–`CS2`), configurable clock polarity/phase, and a `256`-byte hardware FIFO (`D_REG_DATABUF` at `0x100`, control registers `0x00`–`0x50`).
+  - Exposes both an early-boot kernel API (`pbl_sio_open`, `pbl_sio_write_buffer`, `pbl_sio_read_buffer`) for Primary Boot Loader (`PBL`) peripheral initialization and a userspace character device `ioctl` interface (magic `'g'`, `SIO_MASTER_TRANSFER`) used by system services to communicate with external microcontrollers (`Micon`).
+- **Hardware LZ77 DMA Decompressor (`ldec` / `LZDECOMP`):**
+  - A dedicated hardware decompression engine (`MMIO` offsets `0x00`–`0x44`) that unpacks LZ77-compressed data streams directly into 64-bit physical RAM (`LZDECOMP_DESTADDR` `DATAL`/`DATAH`, 32-byte aligned via `LDEC_CHECK_ALIGN = 0x1F`) with hardware SRAM buffering (`LZDECOMP_SRAMLIM = 0x00FC00FB`) and command queuing (`LZDECOMP_CMDQUELIM = 0x00000808`).
+  - Primarily accelerates memory image restoration during **Snapshot Boot (SSB)** resume cycles without CPU overhead.
