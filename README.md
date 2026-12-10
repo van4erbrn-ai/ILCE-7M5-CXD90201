@@ -274,3 +274,19 @@ Only after signature verification succeeds does decryptFirmware (0x48C4) invoke 
 Pre-Verification Integer Wrap Observation (Low — Local Updater DoS):
 
 Inside loadFirmwareContents (0x40BC–0x40C4), the 32-bit payload size read from the unverified BODYDATA.DAT header ([this + 0x234]) undergoes a 32-bit addition (add w1, w1, 0x10) before calling CFirmwareHandler::allocateBuffer. An oversized header value (>= 0xFFFFFFF0) wraps to 0..15 bytes; because the subsequent read length calculation (0x40EC–0x40F4) performs the identical 32-bit wrap (add w2, w2, 0x10), this does not cause a heap buffer overflow, resulting only in a local updater error / DoS on a crafted BODYDATA.DAT placed on the SD card. The header itself is signed (RSA-3072 via SKD_Verify) and verified before firmware_size is read, so this value cannot be attacker-controlled without a valid Sony private key.
+15. **Electronic Shutter Flash Sync Architecture (`appFw.so` & `WBI2` Cross-Comparison with `ILCE-1M2`)**
+    Cross-referencing the decrypted Sony Alpha 1 II (`ILCE-1M2` Ver. 4.00, `CXD90057_k8`) and Alpha 7 V (`ILCE-7M5` Ver. 2.00, `CXD90201_k0`) firmware images reveals that electronic shutter flash synchronization is controlled via a unified `FeatureManager` capability flag rather than a hardcoded RTOS lockout:
+
+    * **Feature Manager Capability Flag (`appFw.so`):**
+      * Parameter: `PRM_FEATURE_MANAGER_shutter_type_elec_strobe_flash` (internal property ID `0x1b18`, backed by global state byte at `0x93d48d0` via getter `0x02cbae1c`).
+      * Enum Values: `0` = `TYPE_SHUTTER_TYPE_ELEC_STROBE_FLASH_NO_RESTRICTION` (`ILCE-1M2`), `1` = `TYPE_SHUTTER_TYPE_ELEC_STROBE_FLASH_FIXED_OFF` (`ILCE-7M5`).
+      * When set to `1`, mutual-exclusion (`haita`) rules (`PRM_HAITA_external_flash_mode_status_shutter_type_elec_strobe_flash`, `PRM_HAITA_setting_still_shutter_type_setting_px_shift_multi_shoot_shutter_type_elec_strobe_flash`) force external strobe control off whenever `STILL_SHUTTER_TYPE_ELECTRONIC` is active.
+
+    * **Initialization & Setter Patch Points (`ILCE-7M5` Ver. 2.00 `lib/appFw.so`):**
+      * Default Constructor (`VA 0x01a5653c`): `20 00 80 52` (`mov w0, #1`) → `00 00 80 52` (`mov w0, #0`).
+      * Capability Setter (`VA 0x029546b8`, inside `0x029546a4` after querying board capability `0x420a`): `34 1c 00 12` (`and w20, w1, #0xff`) → `14 00 80 52` (`mov w20, #0`).
+      * Patching both instructions forces getter `0x02cbae1c` to return `0` (`NO_RESTRICTION`) across all 38 UI and `haita` call sites.
+
+    * **BIONZ XR2 RTOS Sync Pipeline (`WBI2` / `part_3`):**
+      * Decompressing the LZ77-packed `WBI2` image confirms that the imaging processor executes standard X-sync hotshoe triggers (`PID_SET_HOTSHOE_STROBE`, `PID_SET_STROBE_MODE`) and reports the base sync threshold via `NID_XSYNC_SHUT_SPEED` (`0x000020A6`, bridged via `infra_wrapper_imaging::detail::convert_xsync_shut_speed_notify`) without an electronic-shutter trigger block.
+      * Practical Readout Constraint: Unlike `ILCE-1M2` (~4 ms stacked Exmor RS readout enabling 1/200 s X-sync), `ILCE-7M5` full-frame sensor readout (~12–15 ms) physically limits clean single-pulse X-sync without rolling-shutter banding to shutter speeds of **1/50 s or slower** (or **1/60 s** with short-duration studio/portable strobes such as Godox AD100Pro at partial power), while shorter speeds transition into HSS via `FUNC_set_ss_range_flash_shooting_min_not_xsync_for_haita`.
