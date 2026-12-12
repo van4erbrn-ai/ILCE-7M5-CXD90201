@@ -322,70 +322,78 @@ Static analysis of `appFw.so` and the decompressed BIONZ XR2 RTOS image (`WBI2`,
 
 ---
 
-## 1. Проверка скорости карт памяти (`rootfs/lib/libmpr.so`)
+# Sony A7 V (ILCE-7M5 / BIONZ XR2) — Firmware 2.00 Static Analysis
 
-Логика проверки класса скорости карт памяти (SD / CFexpress Type A) реализована по тому же принципу, что и в камерах предыдущего поколения (A7 IV / BIONZ XR):
+Findings from static reverse-engineering of unpacked partitions from the official **Sony ILCE-7M5 (A7 V) Ver. 2.00** firmware (**BIONZ XR2 / CXD90201** platform, Linux 5.15.179 kernel).
 
-* **`RateCheck::GetMediaTransferRateInh`** (`0x1445ec`, размер `0x274`) — основная функция проверки допустимости записи для выбранного `movieRecParam`. Выставляет битовую маску запрета `mpr::InhBit` и булев флаг разрешения записи.
-* **Хелпер сравнения скорости** (`0x1445cc`, размер `0x20`, 8 инструкций AArch64) — сравнивает текущую скорость карты с переданным пороговым значением `w0`:
-  * `0x50` (80) — мягкое предупреждение (`InhBit = 0x800`, запись разрешена)
-  * `0x78` (120) — предупреждение (`InhBit = 0x1000`, запись разрешена)
-  * `0x190` (400) + проверка типа карты (`w1 == 4`, CFexpress Type A) — жёсткая блокировка (`InhBit = 0x2000`)
-  * `0x258` (600) + проверка типа карты (`w1 == 4`) — жёсткая блокировка (`InhBit = 0x4000`)
-  * `0x546` (1350) — жёсткая блокировка (`InhBit = 0x8000`)
-  * `0xa8c` (2700) — жёсткая блокировка (`InhBit = 0x8000`)
-* **`mpr::CheckMovieRecParam`** (`0xf450c`, размер `0x6b4`) — проверяет только попадание индекса режима в границы таблицы (`0..21`) и валидность `FrameRate` / `VQuality`, без жёсткой привязки к модели камеры.
+> **Disclaimer:** This repository is for educational and research purposes only. No proprietary Sony firmware binaries or extracted images are hosted here. Currently, there are no publicly available methods (Fastboot or No-Fastboot) to flash modified firmware onto BIONZ XR2 cameras.
 
 ---
 
-## 2. Таблица видеопрофилей `VideoParamComb` (`rootfs/lib/libmpr.so`)
+## 1. Memory Card Speed Limit Check (`rootfs/lib/libmpr.so`)
 
-По виртуальному адресу **`0x36e1c8`** расположена таблица из **22 видеопрофилей** (индексы `0..21`, по 24 байта на запись). Кодовая база `libmpr.so` является общей для всей линейки камер на BIONZ XR2 и включает зарезервированные профили старших моделей:
+The media transfer rate validation logic (SD / CFexpress Type A) follows the exact same architecture as previous-generation BIONZ XR cameras (such as the Sony A7 IV):
 
-| Индекс | Кодек | Разрешение | Соотношение сторон | Цвет / Глубина | GOP | Примечание |
+* **`RateCheck::GetMediaTransferRateInh`** (`0x1445ec`, size `0x274`) — primary validation method checking whether the inserted card meets the required speed grade for the selected `movieRecParam`. Populates the inhibition bitmask (`mpr::InhBit`) and a boolean recording-allowed flag.
+* **Speed Threshold Comparison Helper** (`0x1445cc`, size `0x20`, 8 AArch64 instructions) — compares the card's rated speed against the passed threshold `w0`:
+  * `0x50` (80) — soft warning (`InhBit = 0x800`, recording allowed)
+  * `0x78` (120) — soft warning (`InhBit = 0x1000`, recording allowed)
+  * `0x190` (400) + media type check (`w1 == 4`, CFexpress Type A) — hard block (`InhBit = 0x2000`)
+  * `0x258` (600) + media type check (`w1 == 4`) — hard block (`InhBit = 0x4000`)
+  * `0x546` (1350) — hard block (`InhBit = 0x8000`)
+  * `0xa8c` (2700) — hard block (`InhBit = 0x8000`)
+* **`mpr::CheckMovieRecParam`** (`0xf450c`, size `0x6b4`) — validates only that the mode index falls within table bounds (`0..21`) and that `FrameRate` / `VQuality` enum values are valid, with no hardcoded camera-model locks.
+
+---
+
+## 2. Video Profile Table `VideoParamComb` (`rootfs/lib/libmpr.so`)
+
+Located at virtual address **`0x36e1c8`**, this table defines **22 video profiles** (indices `0..21`, 24 bytes per entry). Because `libmpr.so` is shared across the BIONZ XR2 camera lineup, it includes reserved entries for higher-end models:
+
+| Index | Codec | Resolution | Aspect Ratio | Chroma / Depth | GOP | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `00` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 8-bit | Long-GOP | Штатный |
-| `01` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:0 8-bit | Long-GOP | Штатный |
-| `02` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Штатный |
-| `03` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Штатный |
-| `04` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:0 10-bit | Long-GOP | Зарезервирован (старшие модели) |
-| `05` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 10-bit | Long-GOP | Штатный |
-| `06` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:0 10-bit | Long-GOP | Штатный |
-| `07` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Штатный |
-| `08` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Штатный |
-| `09` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | All-Intra | Штатный (XAVC S-I) |
-| `10` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | All-Intra | Штатный (XAVC S-I) |
-| `11` | H.264 | 1280×720 (HD) | 16:9 | 4:2:0 8-bit | Long-GOP | Прокси |
-| `12` | H.264 | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 10-bit | All-Intra | Зарезервирован (DCI 4K) |
-| `13` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:2 10-bit | Long-GOP | Зарезервирован (старшие модели) |
-| `14–18` | MPEG-2 | 1280×720 – 1920×1080 | 16:9 / 4:3 | 4:2:0 / 4:2:2 8-bit | Long-GOP | Устаревшие / служебные профили |
-| `19–20` | H.264 | 1280×720 (HD) | 16:9 | 4:2:2 10-bit | All-Intra / Long | Прокси |
-| `21` | RAW | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 16-bit | All-Intra | Внешний RAW |
+| `00` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 8-bit | Long-GOP | Stock |
+| `01` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:0 8-bit | Long-GOP | Stock |
+| `02` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `03` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `04` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:0 10-bit | Long-GOP | Reserved (8K bodies) |
+| `05` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 10-bit | Long-GOP | Stock |
+| `06` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:0 10-bit | Long-GOP | Stock |
+| `07` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `08` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `09` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | All-Intra | Stock (XAVC S-I) |
+| `10` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | All-Intra | Stock (XAVC S-I) |
+| `11` | H.264 | 1280×720 (HD) | 16:9 | 4:2:0 8-bit | Long-GOP | Proxy |
+| `12` | H.264 | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 10-bit | All-Intra | Reserved (DCI 4K) |
+| `13` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:2 10-bit | Long-GOP | Reserved (8K bodies) |
+| `14–18` | MPEG-2 | 1280×720 – 1920×1080 | 16:9 / 4:3 | 4:2:0 / 4:2:2 8-bit | Long-GOP | Legacy / service profiles |
+| `19–20` | H.264 | 1280×720 (HD) | 16:9 | 4:2:2 10-bit | All-Intra / Long | Proxy |
+| `21` | RAW | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 16-bit | All-Intra | External RAW |
 
-*Примечание:* Штатных профилей с соотношением сторон **3:2 (OpenGate)** в базовой таблице нет.
-
----
-
-## 3. Логика меню и ограничений моделей (`rootfs/lib/appFw.so`)
-
-Основной исполняемый модуль `appFw.so` (stripped) управляет доступностью режимов через систему правил валидации `VAL_HAITA_model_diff` / `VAL_FEATURE_MANAGER` (строки в районе `0x50e5800`–`0x50e6500`):
-
-* `VAL_apscmode_limit_for_4k_*` (`NO_LIMIT`, `AUTO_TO_ON`, `OFF`) — управление принудительным кропом APS-C в 4K.
-* `VAL_HAITA_is_exclusion_angle_of_view_quality_ff_framerate_50_60_*` / `100_120_*` — правила взаимного исключения полного кадра (`ff`) при выборе высокой частоты кадров.
-* `VAL_frame_rate_4k_120fps_100fps_availability_*` и `VAL_frame_rate_8k_30fps_availability_*` — флаги доступности режимов для конкретной модели камеры.
-* Подтверждена идентификация сенсора камеры как **`_TYPE_IMAGER_MODEL_IMX910`**.
+*Note:* There are no native **3:2 (OpenGate)** aspect ratio entries in the stock 22-entry table.
 
 ---
 
-## 4. Геометрия считывания сенсора IMX910 (`part_5/cpapp-b.bin`)
+## 3. Menu Logic & Model Restrictions (`rootfs/lib/appFw.so`)
 
-В прошивке сопроцессора `cpapp-b.bin` находятся классы управления матрицей (`Camera::Imager::IMX910::C_ImagerCtrl_IMX910`, `ImagerDrvParam_IMX910`) и регулярная таблица окон считывания сенсора (`0xc0b738`–`0xc15b58`, шаг `0x328` байт на профиль):
+The main stripped application binary `appFw.so` controls mode availability and crop rules via an internal validator table (`VAL_HAITA_model_diff` / `VAL_FEATURE_MANAGER`, strings located around `0x50e5800`–`0x50e6500`):
 
-* **`7008 × 4672`** — полный кадр 3:2 (32.74 Мп, фото и полное считывание 3:2).
-* **`7008 × 3942`** — полный кадр по ширине 16:9 (7K oversampling для 4K без кропа до 60p).
-* **`4608 × 2590`** — центральный кроп APS-C / Super35 1.52x в формате 16:9 (используется для 4K 100p/120p).
-* **`4608 × 3072`** — кроп APS-C 3:2 (14.15 Мп).
+* `VAL_apscmode_limit_for_4k_*` (`NO_LIMIT`, `AUTO_TO_ON`, `OFF`) — enforces APS-C / Super35 crop behavior in 4K.
+* `VAL_HAITA_is_exclusion_angle_of_view_quality_ff_framerate_50_60_*` / `100_120_*` — mutual-exclusion flags blocking Full Frame (`ff`) readout at high frame rates.
+* `VAL_frame_rate_4k_120fps_100fps_availability_*` and `VAL_frame_rate_8k_30fps_availability_*` — model-specific availability flags.
+* Confirmed camera image sensor identifier: **`_TYPE_IMAGER_MODEL_IMX910`**.
 
-### Вывод по возможности 4K 120p без кропа и OpenGate 3:2
-1. **4K 120p без кропа:** В драйвере сенсора `IMX910` отсутствуют профили быстрого считывания полной ширины матрицы с пропуском строк / биннингом (вроде `3504×1972`, как было в IMX410 у A7 IV). Для 120 Гц в `cpapp-b.bin` заложена только геометрия кропа `4608×2590`, поэтому снятие программного запрета в `appFw.so` не позволит получить полнокадровый 4K 120p.
-2. **OpenGate 3:2:** На аппаратном уровне матрица поддерживает считывание всей площади **`7008 × 4672` (3:2)**, а в таблицах масштабирования `cpapp-b.bin` присутствуют размеры **`3840 × 2560` (3:2)**, что создаёт техническую базу для реализации OpenGate 3:2 в будущем при появлении способа загрузки патчей.
+---
+
+## 4. IMX910 Sensor Readout Geometry (`part_5/cpapp-b.bin`)
+
+The companion processor firmware `cpapp-b.bin` contains the sensor driver classes (`Camera::Imager::IMX910::C_ImagerCtrl_IMX910`, `ImagerDrvParam_IMX910`) and a structured readout window table (`0xc0b738`–`0xc15b58`, stride `0x328` bytes per profile):
+
+* **`7008 × 4672`** — Full-frame 3:2 readout (32.74 MP, stills and full-sensor 3:2 capture).
+* **`7008 × 3942`** — Full-width 16:9 readout (7K oversampling used for uncropped 4K up to 60p).
+* **`4608 × 2590`** — Central APS-C / Super35 1.52x crop in 16:9 (used for 4K 100p/120p).
+* **`4608 × 3072`** — APS-C 3:2 crop (14.15 MP).
+
+### Feasibility of Uncropped 4K 120p & 3:2 OpenGate
+1. **Uncropped 4K 120p:** Unlike the IMX410 sensor in the A7 IV (which featured a dedicated `3504×1972` line-skipped full-width readout mode), the `IMX910` driver table in `cpapp-b.bin` contains no half-width/line-skipped full-frame readout profiles. Only the `4608×2590` crop geometry is defined for 120 Hz operation, meaning bypassing the menu flag in `appFw.so` alone cannot enable uncropped 4K 120p.
+2. **3:2 OpenGate:** At the hardware driver level, the sensor supports full-area **`7008 × 4672` (3:2)** readout and `cpapp-b.bin` scaler tables include **`3840 × 2560` (3:2)** dimensions, providing the underlying hardware capability for a future 3:2 OpenGate mod once a BIONZ XR2 patching/flashing method becomes available.
