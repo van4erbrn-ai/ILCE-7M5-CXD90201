@@ -397,3 +397,80 @@ The companion processor firmware `cpapp-b.bin` contains the sensor driver classe
 ### Feasibility of Uncropped 4K 120p & 3:2 OpenGate
 1. **Uncropped 4K 120p:** Unlike the IMX410 sensor in the A7 IV (which featured a dedicated `3504×1972` line-skipped full-width readout mode), the `IMX910` driver table in `cpapp-b.bin` contains no half-width/line-skipped full-frame readout profiles. Only the `4608×2590` crop geometry is defined for 120 Hz operation, meaning bypassing the menu flag in `appFw.so` alone cannot enable uncropped 4K 120p.
 2. **3:2 OpenGate:** At the hardware driver level, the sensor supports full-area **`7008 × 4672` (3:2)** readout and `cpapp-b.bin` scaler tables include **`3840 × 2560` (3:2)** dimensions, providing the underlying hardware capability for a future 3:2 OpenGate mod once a BIONZ XR2 patching/flashing method becomes available.
+# Sony A7 V (ILCE-7M5 / BIONZ XR2) — Firmware 2.00 Static Analysis
+
+Findings from static reverse-engineering of unpacked partitions from the official **Sony ILCE-7M5 (A7 V) Ver. 2.00** firmware (**BIONZ XR2 / CXD90201** platform, Linux 5.15.179 kernel).
+
+> **Disclaimer:** This repository is for educational and research purposes only. No proprietary Sony firmware binaries or extracted images are hosted here. Currently, there are no publicly available methods (Fastboot or No-Fastboot) to flash modified firmware onto BIONZ XR2 cameras.
+
+---
+
+## 1. Memory Card Speed Limit Check (`rootfs/lib/libmpr.so`)
+
+The media transfer rate validation logic (SD / CFexpress Type A) follows the exact same architecture as previous-generation BIONZ XR cameras (such as the Sony A7 IV):
+
+* **`RateCheck::GetMediaTransferRateInh`** (`0x1445ec`, size `0x274`) — primary validation method checking whether the inserted card meets the required speed grade for the selected `movieRecParam`. Populates the inhibition bitmask (`mpr::InhBit`) and a boolean recording-allowed flag.
+* **Speed Threshold Comparison Helper** (`0x1445cc`, size `0x20`, 8 AArch64 instructions) — compares the card's rated speed against the passed threshold `w0`:
+  * `0x50` (80) — soft warning (`InhBit = 0x800`, recording allowed)
+  * `0x78` (120) — soft warning (`InhBit = 0x1000`, recording allowed)
+  * `0x190` (400) + media type check (`w1 == 4`, CFexpress Type A) — hard block (`InhBit = 0x2000`)
+  * `0x258` (600) + media type check (`w1 == 4`) — hard block (`InhBit = 0x4000`)
+  * `0x546` (1350) — hard block (`InhBit = 0x8000`)
+  * `0xa8c` (2700) — hard block (`InhBit = 0x8000`)
+* **`mpr::CheckMovieRecParam`** (`0xf450c`, size `0x6b4`) — validates only that the mode index falls within table bounds (`0..21`) and that `FrameRate` / `VQuality` enum values are valid, with no hardcoded camera-model locks.
+
+---
+
+## 2. Video Profile Table `VideoParamComb` (`rootfs/lib/libmpr.so`)
+
+Located at virtual address **`0x36e1c8`**, this table defines **22 video profiles** (indices `0..21`, 24 bytes per entry). Because `libmpr.so` is shared across the BIONZ XR2 camera lineup, it includes reserved entries for higher-end models:
+
+| Index | Codec | Resolution | Aspect Ratio | Chroma / Depth | GOP | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `00` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 8-bit | Long-GOP | Stock |
+| `01` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:0 8-bit | Long-GOP | Stock |
+| `02` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `03` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `04` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:0 10-bit | Long-GOP | Reserved (8K bodies) |
+| `05` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:0 10-bit | Long-GOP | Stock |
+| `06` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:0 10-bit | Long-GOP | Stock |
+| `07` | H.265 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `08` | H.265 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | Long-GOP | Stock |
+| `09` | H.264 | 3840×2160 (UHD 4K) | 16:9 | 4:2:2 10-bit | All-Intra | Stock (XAVC S-I) |
+| `10` | H.264 | 1920×1080 (FHD) | 16:9 | 4:2:2 10-bit | All-Intra | Stock (XAVC S-I) |
+| `11` | H.264 | 1280×720 (HD) | 16:9 | 4:2:0 8-bit | Long-GOP | Proxy |
+| `12` | H.264 | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 10-bit | All-Intra | Reserved (DCI 4K) |
+| `13` | H.265 | 7680×4320 (8K) | 16:9 | 4:2:2 10-bit | Long-GOP | Reserved (8K bodies) |
+| `14–18` | MPEG-2 | 1280×720 – 1920×1080 | 16:9 / 4:3 | 4:2:0 / 4:2:2 8-bit | Long-GOP | Legacy / service profiles |
+| `19–20` | H.264 | 1280×720 (HD) | 16:9 | 4:2:2 10-bit | All-Intra / Long | Proxy |
+| `21` | RAW | 4096×2160 (DCI 4K) | 17:9 | 4:2:2 16-bit | All-Intra | External RAW |
+
+*Note:* There are no native **3:2 (OpenGate)** aspect ratio entries in the stock 22-entry table.
+
+---
+
+## 3. Menu Logic & Model Restrictions (`rootfs/lib/appFw.so`)
+
+The main stripped application binary `appFw.so` controls mode availability and crop rules via an internal validator table (`VAL_HAITA_model_diff` / `VAL_FEATURE_MANAGER`, strings located around `0x50e5800`–`0x50e6500`):
+
+* `VAL_apscmode_limit_for_4k_*` (`NO_LIMIT`, `AUTO_TO_ON`, `OFF`) — enforces APS-C / Super35 crop behavior in 4K.
+* `VAL_HAITA_is_exclusion_angle_of_view_quality_ff_framerate_50_60_*` / `100_120_*` — mutual-exclusion flags blocking Full Frame (`ff`) readout at high frame rates.
+* `VAL_frame_rate_4k_120fps_100fps_availability_*` and `VAL_frame_rate_8k_30fps_availability_*` — model-specific availability flags.
+* Confirmed camera image sensor identifier: **`_TYPE_IMAGER_MODEL_IMX910`**.
+
+---
+
+## 4. IMX910 Sensor Driver & Readout Geometry (`part_5/cpapp-b.bin`)
+
+The companion processor firmware (`cpapp-b.bin`, ARMv7 Thumb-2, base load address `0x0ae00000`) manages the sensor via the **SLVS-EC** interface (`Camera::Imager::ArgoSlvsecDriver`, `C_ImagerCtrl_IMX910` vtable at `0xcb2e64`, `ImagerDrvParam_IMX910` vtable at `0xcb6000`).
+
+### Sensor Readout Windows (`0xc0b738`–`0xc15b58`, stride `0x328` bytes)
+* **`7008 × 4672`** — Full-frame 3:2 readout (32.74 MP, stills and full-sensor 3:2 capture).
+* **`7008 × 3942`** — Full-width 16:9 readout (7K oversampling used for uncropped 4K up to 60p).
+* **`4608 × 2590`** — Central APS-C / Super35 1.52x crop in 16:9 (used for 4K 100p/120p).
+* **`4608 × 3072`** — APS-C 3:2 crop (14.15 MP).
+
+### Hardware Feasibility Analysis
+1. **Uncropped 4K 120p:** Unlike the IMX410 sensor in the A7 IV (which included a dedicated `3504×1972` line-skipped full-width readout mode), the `IMX910` driver tables (`CSDrvParam` / base register init at `0xdf85b4`) contain no half-width/line-skipped full-frame readout profiles. Only the `4608×2590` crop geometry is defined for 120 Hz operation, meaning bypassing the menu flag in `appFw.so` alone cannot enable uncropped 4K 120p.
+2. **Porting IMX410 (A7 IV) Line-Skipping Profiles:** Direct porting of sensor readout tables from the A7 IV is not viable. Line skipping is executed on-die via sensor-specific I2C/SPI register sets; the partially stacked `IMX910` uses a different silicon architecture, SLVS-EC M-PHY lane configuration, PDAF pixel layout (`CamcoreDrvFrameDualpdParam`), and microsecond-level XVS exposure timing tables (`ECDrvParam`).
+3. **3:2 OpenGate:** At the hardware driver level, the sensor supports full-area **`7008 × 4672` (3:2)** readout and `cpapp-b.bin` scaler tables include **`3840 × 2560` (3:2)** dimensions, providing the underlying hardware capability for a future 3:2 OpenGate mod once a BIONZ XR2 patching/flashing method becomes available.
