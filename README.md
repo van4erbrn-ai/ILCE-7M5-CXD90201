@@ -636,5 +636,67 @@ The available evidence supports a separation between command identification, aut
 The existence of a command identifier is not equivalent to permission to execute it. A reliable explanation of the service interface therefore requires tracing the complete path from USB packet reception through command parsing, authentication-state evaluation, handler selection, and response generation.
 
 All findings in this section are based on static analysis. No modified firmware, authentication bypass, or device-side privilege escalation has been demonstrated.
+---
 
+## 21. MEM_WRITE Dispatcher — Potential Arbitrary 64-bit Write Vulnerability
+
+### 21.1. Executive Summary
+
+Static analysis of `elf_c370800.elf` identified a potentially security-critical memory-write operation associated with the `MEM_WRITE` command.
+
+| Attribute | Finding |
+|---|---|
+| Command | `MEM_WRITE` |
+| Command ID | `0x04F0` |
+| Service ID | `0x931C09C6` |
+| Candidate dispatcher | `0x13CB0` |
+| Target register | `X21` |
+| Write width | 8 bytes |
+| Observed validation | NULL-pointer check |
+| RAM-range validation | Not yet demonstrated |
+| Server-side authorization | Not yet demonstrated |
+| Overall status | High-priority vulnerability candidate |
+
+The analyzed instruction flow reportedly performs an eight-byte write using an address held in `X21`. The currently identified validation appears limited to a NULL check.
+
+If the address is request-controlled and no additional validation exists in the caller or surrounding dispatcher, this could constitute an arbitrary 64-bit write primitive.
+
+### 21.2. Related Command Registry
+
+The investigation identified a command-table representation in `elf_13a0f000.elf`.
+
+- Eight copies of the `[service ID, command ID, name]` records were found.
+- Six copies were located in `segment_0`.
+- Two copies were located in `segment_1`.
+- The `MEM_WRITE` record was identified as:
+  - Service ID: `0x931C09C6`
+  - Encoded command value: `0x800304F0`
+
+The command-table cross-reference scan returned no direct XREFs. The examined switch tables covering `0x4001–0x4043` and `0x8001–0x8005` did not establish dispatch for this record.
+
+Consequently, the command registry and the actual dispatcher must be treated as separate findings.
+
+### 21.3. Binary Identification and Exclusions
+
+| Binary | Investigation result |
+|---|---|
+| `myftm` | Not identified as the dispatcher; candidate address resolved outside a recognized memory block |
+| `elf_13a0f000.elf` | Contains service/command/name records; direct dispatch not established |
+| `elf_c370800_full.elf` | Raw image containing the `MEM_WRITE` string/record at `0x0069A040`; this location is not executable in the current Ghidra mapping |
+| `elf_c370800_raw.elf` | Raw image; analysis incomplete |
+| `subcpu2.bin` | Raw ARM64-related memory image in the current project; no matching `MEM_WRITE` or service identifiers found in the examined byte orders |
+| `elf_c370800.elf` | Contains the candidate dispatcher at `0x13CB0` |
+
+The results do not support treating `myftm`, `elf_13a0f000.elf`, or `subcpu2.bin` as the confirmed `MEM_WRITE` dispatcher.
+
+### 21.4. Potential Security Impact
+
+If the following conditions are all true:
+
+1. `X21` is derived from externally supplied request data.
+2. The write operation is reachable through the `MEM_WRITE` request.
+3. No upstream or downstream validation constrains the destination address.
+4. The dispatcher can be reached without an appropriate server-side authorization check.
+
+Then
 ---
