@@ -474,3 +474,167 @@ The companion processor firmware (`cpapp-b.bin`, ARMv7 Thumb-2, base load addres
 1. **Uncropped 4K 120p:** Unlike the IMX410 sensor in the A7 IV (which included a dedicated `3504×1972` line-skipped full-width readout mode), the `IMX910` driver tables (`CSDrvParam` / base register init at `0xdf85b4`) contain no half-width/line-skipped full-frame readout profiles. Only the `4608×2590` crop geometry is defined for 120 Hz operation, meaning bypassing the menu flag in `appFw.so` alone cannot enable uncropped 4K 120p.
 2. **Porting IMX410 (A7 IV) Line-Skipping Profiles:** Direct porting of sensor readout tables from the A7 IV is not viable. Line skipping is executed on-die via sensor-specific I2C/SPI register sets; the partially stacked `IMX910` uses a different silicon architecture, SLVS-EC M-PHY lane configuration, PDAF pixel layout (`CamcoreDrvFrameDualpdParam`), and microsecond-level XVS exposure timing tables (`ECDrvParam`).
 3. **3:2 OpenGate:** At the hardware driver level, the sensor supports full-area **`7008 × 4672` (3:2)** readout and `cpapp-b.bin` scaler tables include **`3840 × 2560` (3:2)** dimensions, providing the underlying hardware capability for a future 3:2 OpenGate mod once a BIONZ XR2 patching/flashing method becomes available.
+---
+
+## 17. Senser v2 USB Command Registry & Descriptor Analysis (`libsencore.so` / CXD90201)
+
+Static analysis of the ILCE-7M5 service command registry identified a structured command table containing **57 entries**, located in the Ghidra analysis image around `0x0069A000`.
+
+### Command Table Structure
+
+- Total entries: **57**
+- Record stride: **0x48 bytes (72 bytes)**
+- Command-name field: `+0x00` through `+0x3F` (64 bytes, null-padded ASCII)
+- Descriptor field: `+0x40` through `+0x47` (8 bytes)
+- Final entry: `WRITE`, at `0x0069AFC0`
+- Its descriptor begins at `0x0069B000`.
+
+### Identified Command Groups
+
+| Descriptor prefix | Representative commands |
+|---|---|
+| `C6 09 1C 93` | `LOG_READ`, `MEM_WRITE`, `C_DIAG` |
+| `32 02 66 90` | `ADJSTART`, `ADJEND`, `VIDEOLEVEL`, `PANELWB`, `DDS_DEBUG` |
+| `0C 03 68 80` | `SET_AVCE_PARAM`, `EXEC_ECHO_BACK`, `GET_HW_LOG` |
+| `A5 06 64 00` | `SET_DIAG_MODE`, `SET_DATA_AREA`, `SET_DATA`, `GET_DATA` |
+| `5F 02 3D 00` | `SEN_MODE`, `FCT_MODE`, `DBG_MODE`, `HASP`, `RAM_READ`, `RAM_WRITE` |
+| `66 01 3E 00` | `READ`, `WRITE` |
+
+### Security Interpretation
+
+The registry confirms that the firmware contains handlers or command identifiers associated with memory operations, diagnostic functions, calibration, and service modes.
+
+However, the presence of a command name in this table does **not** establish that the command is remotely accessible, that it is enabled on every device, or that its execution is permitted in an unauthenticated session.
+
+The meaning of the eight-byte descriptors has not yet been conclusively established. Their byte patterns should not be interpreted as privilege flags until the registration and dispatch code is traced.
+
+The next verification target is the code that consumes these records and resolves command identifiers into executable handlers.
+
+---
+
+## 18. `adjCodeLevel` and Service Dispatch Architecture (`libsencore.so`)
+
+Further analysis of `libsencore.so` identified the relationship between the Senser v2 authentication workflow, the active service dispatch table, and the `adjCodeLevel` state.
+
+### Relevant Functions
+
+| Function | VA | Observed role |
+|---|---:|---|
+| `NinThread` | `0xC838` | Receives and processes Senser v2 authentication commands |
+| `WorkerThreadManager::onComplete` | `0xD3C4` | Processes authentication completion and updates service state |
+| `Usb::onCompleteAuthenticationEv` | `0xDE3C` | Authentication completion event |
+| `CmdDecode` | `0x17560` | Command decoding |
+| `xxkick2` | `0x178DC` | KICK-stage processing |
+| `xxhop2` | `0x17964` | HOP-stage processing |
+| `xxstep2` | `0x17B38` | STEP-stage processing |
+| `xxjump2` | `0x17CEC` | JUMP-stage processing |
+| `SEN_SSL_GenerateRandomData` | `0x17F48` | Random-data generation |
+| `SEN_SSL_GenerateDigestData` | `0x17F80` | Digest generation |
+| `SEN_SSL_DecryptData_Using_RSA_PublicKey` | `0x18100` | RSA public-key verification/recovery operation |
+
+### Authentication State
+
+The analyzed code connects the HOP, STEP, JUMP, and KICK stages with the service authentication workflow.
+
+The crypto-related imports include OpenSSL functions for random generation, SHA-256 digest operations, and RSA public-key processing.
+
+The `WorkerThreadManager::onComplete` function updates service-related state, including:
+
+- `appType`
+- `pFunc`
+- `adjCodeLevel`
+- `terminal_change_function_is_disabled`
+
+The observed code associates `pFunc` with level-specific dispatch tables (`pFunc_level_A`, `pFunc_level_B`, and `pFunc_level_C`) and uses the completion parameters to select the resulting service state.
+
+### Important Distinction
+
+A successful basic USB authentication event does not establish that the session has obtained a privileged service level.
+
+This distinction is consistent with the previously observed device log: the initial Senser authentication reported success, while subsequent HASP, Backup, and memory-access operations failed.
+
+The exact mapping between every authentication result, privilege level, and individual command still requires complete cross-reference analysis of the dispatch-table consumers.
+
+---
+
+## 19. Ghidra ELF Import and Address-Mapping Validation (`elf_c370800_full.elf`)
+
+A separate forensic examination of the Ghidra project `elf_c370800_full.elf` identified an important limitation in the current analysis image.
+
+### ELF Header Findings
+
+The inspected image has the following header values:
+
+- ELF class: ELF64
+- Byte order: little-endian
+- Machine: AArch64 (`183`)
+- ELF type: `ET_REL` (`1`)
+- Entry point: `0`
+- Program-header offset: `0`
+- Section-header offset: `0xA5D7F8`
+- Section-header entry size: `64`
+- Section count: `41`
+- Section-name string-table index: `40`
+
+The ELF is therefore a relocatable object rather than a conventional executable image with program headers.
+
+### Ghidra Memory Blocks
+
+The current Ghidra project reports:
+
+| Block | Start | Size |
+|---|---:|---:|
+| `_elfHeader` | `0x00000000` | `0x40` |
+| `unallocated_0` | `0x00000000` | `0xA5D7B8` |
+| `_elfSectionHeaders` | `0x00000000` | `0xA40` |
+
+The block sizes add up to the expected total image length, but this arithmetic alone does not establish the original file-offset mapping.
+
+The bytes currently exposed through `_elfSectionHeaders` do not resemble a valid ELF section-header table: the first section does not decode as a valid `SHT_NULL` entry, and the resulting offsets and sizes are implausible.
+
+### Analysis Limitation
+
+The current Ghidra import should not yet be treated as a verified representation of the original ELF layout.
+
+In particular:
+
+- The apparent section-header block mapping remains unverified.
+- The absence of executable memory permissions and recognized instructions is not proof that the original file contains no executable code.
+- The command-table addresses are useful within the current analysis image, but should be cross-checked against the original file and its actual load or relocation model before being treated as runtime addresses.
+
+The next step is to reconstruct the file-offset mapping and validate section headers independently against the original ELF bytes.
+
+---
+
+## 20. USB Service Access: Current Evidence and Remaining Questions
+
+The combined Senser v2 and command-registry findings provide a more precise picture of the service interface.
+
+### Established Observations
+
+1. The firmware contains a structured registry of 57 service command records.
+2. The registry includes diagnostic, calibration, mode-selection, memory-related, and logging command names.
+3. `libsencore.so` contains a multi-stage authentication workflow involving HOP, STEP, JUMP, and KICK processing.
+4. Authentication completion is connected to the active service dispatch state and `adjCodeLevel`.
+5. A successful basic authentication event does not guarantee that privileged memory or backup operations will succeed.
+6. The eight-byte command descriptors have not yet been fully decoded.
+
+### Remaining Research Questions
+
+- Which function consumes the 57-entry command table?
+- How are the eight-byte descriptors interpreted?
+- Where are individual command handlers registered?
+- Which handler groups are available at each service level?
+- How does `libJiritsu.so` route commands into `libsencore.so`?
+- Which checks are performed between command decoding and the final handler invocation?
+- Does the same command registry exist in other CXD90201-based products, and which entries differ by model?
+
+### Current Conclusion
+
+The available evidence supports a separation between command identification, authentication state, and final command execution.
+
+The existence of a command identifier is not equivalent to permission to execute it. A reliable explanation of the service interface therefore requires tracing the complete path from USB packet reception through command parsing, authentication-state evaluation, handler selection, and response generation.
+
+All findings in this section are based on static analysis. No modified firmware, authentication bypass, or device-side privilege escalation has been demonstrated.
+
+---
