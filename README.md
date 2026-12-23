@@ -700,3 +700,615 @@ If the following conditions are all true:
 
 Then
 ---
+MSC-NATIVE ENDGAME: RSA KEY SWAP & WIRE LAWS (FW 2.00)
+This document consolidates the exact wire geometry, data offsets, and instruction patch bytes required to swap the Service Mode Senser v2 RSA-4096 public modulus (or NOP the verification branch) directly via the MSC 0x7A vendor door.
+
+1. MSC Door Wire Geometry (0x7A CDB)
+1.1 CDB Layout (8 Bytes)
+struct cdb_0x7A {
+    uint8_t  opcode;   // 0x7A
+    uint8_t  dst;      // 0 (slab0/steer), 1 (slab1/8K), 4 (slab4/4K)
+    uint8_t  pad[6];   // zeros
+};
+OUT Phase: Send CBW (31 B) followed by the payload blob.
+IN Phase: Send CBW with dlen and flags 0x80 (Data-in), then read the response.
+1.2 READ Response Structure (Steerable dst0 / Fixed dst1)
+When reading via dst0 (addr-steerable), the response layout is:
+
+Offset  Size  Field         Description
+----------------------------------------
+0x00    4     dsize         Echo: 0x00000010 (16)
+0x04    2     cmd           Echo: 0x04F0
+0x06    2     dir           Echo: 0x0000 (Read)
+0x08    8     reserved      Zeros
+0x10    8     addr_echo     Echo: Requested absolute VA (u64 LE)
+0x18    8     len_echo      Echo: Requested length (u64 LE, e.g., 0x200)
+0x20    ...   data          Actual DRAM payload (starts at offset 0x20 / 32)
+Note: For dst1 (8K XML window), the data area begins at the same offset, but addr is inert.
+
+1.3 WRITE Blob Structure
+To write body_len bytes to addr:
+
+Offset  Size  Field         Description
+----------------------------------------
+0x00    4     dsize         16 + body_len
+0x04    2     cmd           0x04F0
+0x06    2     dir           0x0001 (Write)
+0x08    8     reserved      Zeros
+0x10    8     addr          Target absolute VA (u64 LE)
+0x18    8     body_len      Length of payload (u64 LE)
+0x20    ...   body          Payload data (placed at addr)
+Wedge Rule: Exactly one successful write (csw=0) per fresh door. Subsequent OUTs return csw=1 until physical replug.
+Readback Wedge: After a successful write, the read path serves stale/cached data in-session. Readback requires a physical replug (Phase 2 of poc_msc_place_verify.py).
+2. libsencore.so RSA Bypass & Key Offsets
+2.1 Key Function VAs (Static Offsets)
+Symbol	VA (Offset)	Size	Role
+xxhop2	0x17964	468	Parses HOP, reads cameraNonce/keyId
+xxstep2	0x17B38	436	Parses STEP, hostNonce
+xxjump2	0x17CEC	604	Streams 512B sig chunks, calls RSA verify
+xxkick2	0x178DC	136	Final handshake state, returns ret=6
+SEN_SSL_DecryptData_Using_RSA_PublicKey	PLT 0xB080	16	Imported RSA decryption/recovery
+2.2 The RSA Verification Gate in xxjump2
+The verification call and its failure branches:
+
+0x17EB0: bl   #0xb080          ; SEN_SSL_DecryptData_Using_RSA_PublicKey(...) -> w0
+0x17EB4: cbnz w0, #0x17ee4     ; Branch to FAIL if w0 != 0
+...
+0x17F04: bl   #0xab80          ; memcmp(recovered_digest, expected_digest, 0x20) -> w0
+0x17F08: mov  w19, w0          ; Capture memcmp result in w19 (return value)
+0x17F0C: cbnz w0, #0x17ee8     ; Branch to FAIL if memcmp != 0
+2.3 Exact 96B MSC Bypass Patch (Write at base + 0x17eb0)
+To force success regardless of RSA output/memcmp, write this exact 96-byte sequence:
+
+20 00 80 52  1f 20 03 d5  a2 3b 40 f9  5f 80 00 f1
+28 01 00 54  a1 e3 01 91  00 00 80 d2  5f 00 00 eb
+40 01 00 54  a3 6a 60 38  23 68 20 38  00 04 00 91
+fb ff ff 17  7f 02 00 91  e0 03 14 aa  33 00 80 12
+6a fd ff 97  ac ff ff 17  e0 03 17 aa  02 04 80 d2
+7f 02 00 91  1f cb ff 97  13 00 80 52  1f 20 03 d5
+Patch Breakdown:
+
+0x17eb0: mov w0, #0 (0x52800020) — Pretends RSA decryption succeeded.
+0x17eb4: nop (0xd503201f) — Skips the cbnz RSA failure branch.
+0x17f08: mov w19, #0 (0x52800013) — Forces success return code.
+0x17f0c: nop (0xd503201f) — Skips the cbnz memcmp failure branch.
+3. Execution Recipes
+3.1 Modulus Swap (512 B contiguous)
+If the scan located the raw modulus VA at 0x8XXXXXXX:
+
+Build 512 B payload from analysis/keys/our_senser_private.pem (little-endian by default for BIGNUM digits, or big-endian for raw bytes).
+Single MSC write:
+dst = 1
+addr = modulus_VA
+body = 512 bytes
+3.2 Scanner Target Band
+Linear Map Band: [0x80000000, 0xC0000000) (kernel RAM alias).
+User VA Band: [0x00400000, 0x40000000) (user-space libraries/heap).
+Level-C Fingerprints:
+BE: c7871eaa6574f1129c4a05a1
+LE: 5df86523a732a4ac72918544
+B64: x4ceqmV08RKcSgWhor6s
+4. Toolset & Exact Commands (poc_msc_keysSwap_endgame.py)
+All commands bind the MSC door (0x0F4F), claim interface 0, and use the 0x7A CDB.
+
+# 1. PROBE: confirm dst0 addr-steer + dump window pointers
+python3 poc_msc_keysSwap_endgame.py probe
+
+# 2. SCAN: locate level-C modulus fingerprint (dst0 steerable, data@+0x20)
+#    persists hits to /tmp/msc_keysSwap_scan.json
+python3 poc_msc_keysSwap_endgame.py scan --level C --lo 0x80000000 --hi 0xC0000000
+
+# 3a. SWAP modulus (512 B) at the scanned VA (format-aware: le for BIGNUM, be for raw)
+python3 poc_msc_keysSwap_endgame.py swap --va 0x8XXXXXXX --fmt le
+
+# 3b. OR NOP the xxjump2 RSA gate (96 B bypass) at libsencore base + 0x17eb0
+#     give --base (libsencore load base) OR --va (base+0x17eb0)
+python3 poc_msc_keysSwap_endgame.py nop --base 0xXXXXXXXX
+
+# 4. CONNECT: StartSenser(0x43,1,0x37ff,0xd7aa) + HOP/STEP/JUMP/KICK on MSC bulk EPs
+#    KICK ret=6 / data[0]=1 => SERVICE MODE AUTHENTICATED
+python3 poc_msc_keysSwap_endgame.py connect --level C
+Notes / gotchas
+dst0 read: data area starts at response offset 0x20 (after hdr16+addr+len echo). IN ceiling 512 B => 480 B data/read; scan stride = 448 B (32 B overlap).
+Write wedge: 1 successful write per fresh door; nop/swap each need a fresh door (replug between if chaining).
+Connect in MSC: StartSenser ctrl works on EP0 in any mode; if HOP returns no response, the camera routes Senser bulk frames only in PC-Remote (0x0F56)/MTP (0x0F50) — flip mode (RAM swap persists across mode-flip; only power-cycle clears it).
+sudo password: 1303. NOP encoding: 0xd503201f.
+4b. DECISION TREE (after poc_msc_dst0_scan.py → /tmp/dst0_coarse.log)
+Q: Does dst0 report ANY non-zero data hits in the band?
+
+YES (dst0 reads true steered DRAM):
+
+Run dense fingerprint scan: poc_msc_keysSwap_endgame.py scan --level C (looks for be12/le12/ELF).
+If modulus fingerprint hit → swap --va <hit_va> --fmt le (512 B). Done → connect.
+If only ELF magic hit → that's a lib base; verify it's libsencore by checking xxjump2 bytes at base+0x17cec, then nop --base <hit>.
+Write-steer caveat: marker test showed writes may land in staging, not absolute addr. If after swap the connect KICK rejects, the write addr is INERT ⇒ redo as pad-walk: D = keyVA − copy_base (copy_base = the dst1 XML window's DRAM addr, findable by scanning dst0 for the <?xml magic).
+NO (dst0 data-area is a zero-window; only addr/len echo works):
+
+MSC cannot scan. Use the static libsencore base if known, OR brute-force the base with the nop command across candidate 2 MB-aligned user VAs (write bypass → replug → connect; KICK==1 reveals the hit).
+Fallback absolute-write: if addr is inert on write too, the 96 B bypass must be pad-walked to D = (base+0x17eb0) − copy_base.
+Current evidence: marker written to abs 0x80000000 (csw=0) was ABSENT from dst0@0x80000000, dst1, dst4 post-replug ⇒ write likely lands in a staging buffer OR dst0 is a zero-window. The coarse scan disambiguates.
+
+6. SCAN RESULTS & PIVOT TO BRUTE FORCE (LIVE)
+6.1 Read-surface verdict (definitive)
+dst0 coarse scan (poc_msc_dst0_scan.py → /tmp/dst0_coarse.log): 0 non-zero hits across linear-map [0x80000000,0xA0000000) @1MB and user [0x400000,0x40000000) @2MB. Combined with full-response dumps (only header bytes [0:25] ever non-zero), dst0's data-area (@+0x20) is a zero-window — it does NOT reflect arbitrary DRAM content.
+dst1 XML window (8K): pure PTP DeviceInfoXML plist (ILCE-7M5, Version 1.3.00.19200). No library/heap pointers leaked (only door echoes 0x10004f0 @+0x4 and 0x1070001 @+0x238).
+Conclusion: MSC has no absolute-DRAM read surface. Fingerprint scanning is impossible ⇒ use write-only brute force with the handshake as the oracle.
+6.2 Write-only Brute Force (poc_msc_bruteforce.py)
+Loops candidate VAs, writes the patch via addr-steer, and fires HOP→STEP→JUMP→KICK. KICK ret=6 / data[0]==1 = HIT.
+
+# Pass 1: coarse 2MB stride over user-space (libsencore .so load region)
+python3 poc_msc_bruteforce.py --mode bypass --lo 0x00400000 --hi 0x40000000 --stride 0x200000
+
+# Pass 2 (if no hit): refine to 64KB then 4KB page alignment
+python3 poc_msc_bruteforce.py --mode bypass --lo 0x00400000 --hi 0x40000000 --stride 0x10000
+Wedge auto-clear: after each csw=0 write, the loop issues CLEAR_FEATURE + START-STOP(0x1B) + TUR + set_configuration toggle. If the next write still returns csw=1, it blocks for a physical replug and retries the same candidate.
+Progress: persisted to /tmp/msc_bruteforce_progress.json (resumable with --resume).
+7. NEXT STEPS (exact execution order)
+Run coarse brute-force (2MB stride) in background: sudo python3 poc_msc_bruteforce.py --mode bypass --stride 0x200000
+On HIT (script prints *** HIT @ candidate 0x... ***):
+The hit cand is the libsencore base.
+Confirm: target = cand + 0x17eb0.
+Verify auth: run python3 poc_msc_keysSwap_endgame.py connect --level C → expect KICK data[0]=1.
+Optional (modulus swap instead of NOP): once base is known, the raw modulus VA can be found by scanning cand + 0x72000 page for the x4ceqmV0... b64 string, or simply keep the 96B code-bypass (cleaner, survives re-parse).
+5. Static Offsets Cheat-Sheet (libsencore.so)
+Item	VA / Offset
+xxjump2 RSA call (bl SEN_SSL_Decrypt...)	0x17eb0
+RSA-fail branch (cbnz w0)	0x17eb4
+memcmp-fail branch (cbnz w0)	0x17f0c
+return-value capture (mov w19,w0)	0x17f08
+SEN_SSL_DecryptData_Using_RSA_PublicKey PLT	0xb080
+Global key page (adrp ref in xx* funcs)	0x72000
+Key JSON paths (loader refs)	0x18714/0x18814/0x18914
+Level-C modulus b64 fingerprint	x4ceqmV08RKcSgWhor6s
+8. ✅ CONFIRMED RESULT — libsencore base & auth (LIVE)
+Brute-force HIT on the first coarse candidate: base = 0x0C000000.
+
+Write target for the 96 B RSA-gate bypass: 0x0C017EB0 (= base + 0x17eb0), csw=0 (accepted).
+Sits squarely in the elf_c370800 app-region hint (~0x0C370800), corroborating it's the app/lib load band.
+8.1 Oracle proof (gadget is real, not always-1)
+On the 0x336 vendor Senser interface (see 8.2), EP 0x02(OUT)↔0x81(IN):
+
+HOP → ret=9, data[0]=2, keyId=3 (level C) — real gadget state machine, real camera nonce.
+VALID signature (signed with our RSA-4096 private key over sha256(hostNonce||camNonce)) → KICK ret=6, data[0]=1 ⇒ AUTHENTICATED.
+The camera then auto-promoted to PID 0x336 (dedicated vendor Senser data mode). A gate failure would NOT trigger this promotion — this transition is itself proof the bypass landed.
+8.2 Why the signature could only pass BECAUSE of the bypass
+Our host key (our_senser_private.pem) is NOT the factory Sony key. With the stock modulus intact, SEN_SSL_DecryptData_Using_RSA_PublicKey recovers garbage and memcmp fails → data[0]=0. Only the NOP'd gate (mov w0,#0 + mov w19,#0, both fail-branches removed) lets a foreign-key signature return success.
+
+8.3 Mode / EP map after success
+PID	Mode	Bulk EPs	Note
+0x0F4F	MSC (door)	0x02↔0x81, 0x04↔0x83 (claim if0)	0x7A write door lives here
+0x0336	Senser service (post-auth)	0x02↔0x81 (primary), 0x04↔0x83	class 0xff; HOP/STEP/JUMP/KICK on 0x02/0x81
+StartSenser (0x43,1,0x37FF,0xD7AA) is a no-op/times out once already in 0x336 (gadget already live) — expected.
+The gadget terminates the handshake session after a successful KICK; a follow-up HOP in the same session returns nothing. Re-issue StartSenser / re-enumerate for a fresh oracle session.
+8.4 Persistence
+The patch is in live DRAM (no flash write). It persists across the MSC→0x336 mode flip and stays valid until power-cycle. For a durable change, the same 96 B span must be written to the on-nflash libsencore.so image (see firmware.tar_unpacked/.../lib/libsencore.so).
+
+8.5 Reproduce in one line
+# From MSC (0x0F4F): write bypass, then the camera flips to 0x0336 on success.
+sudo python3 poc_msc_bruteforce.py --mode bypass --lo 0x0C000000 --hi 0x0C200000 --stride 0x200000
+# Known hit: base 0x0C000000 -> target 0x0C017EB0
+9. READ-SIDE VERDICT (0x7A door) — definitive
+Tested post-replug (fresh door) at 6 guaranteed-nonzero DRAM addresses (0x0C000000 code, 0x0C017EB0 our own NOP, 0x80000000 kernel lin-map, 0x1000000, 0x200000000, +0x40):
+
+dst	read result	verdict
+0	response [hdr16][addr echo][len echo][status@0x20][window@0x34], data-area all zero at every addr; 512 B scan = 0 non-zero bytes beyond echo	fixed ZERO slab
+1	8 KB window = fixed DeviceInfoXML plist (ILCE-7M5 v1.3.00.19200); identical content at every addr (incl. 0xDEADBEEF)	fixed plist slab
+4	all zero	fixed ZERO slab
+0x9E2 / 0x931409E2 / 0x9C6 / 0x931C09C6 / 0x4F0 / 0x4E1 / 0x25F / 0x232 / 0x30C	no response at all (0 B)	svc not routed on read
+Response header echoes (addr@+0x10, len@+0x18) are always correct — the request is parsed; only the copy source is fixed.
+⇒ 0x7A is a WRITE-only aimed door. RAM READ must go through the authenticated Senser MemoryDump pFunc (§10).
+10. SERVICE-MODE ENDGAME (PMCA-adapted) — the real RAM R/W channel
+Source of truth: Sony-PMCA-RE/pmca/usb/sony.py (SonySenserDevice, SonySenserAuthDevice, SonySenserCamera).
+
+10.1 Two packet formats on the same bulk EPs (0x02↔0x81)
+Phase	Header	Endianness	Size
+Auth (HOP/STEP/JUMP/KICK)	AuthPacket {cmd i16=~c, salt u16=0, data[512]}	BIG	516 B
+Data (post-auth pFunc)	SenserPacketHeader {size u32, pFunc u16, sequence u16, version u8, miconType u8, offsetType u8, response u8}	LITTLE	12 B
+A7V (PID 0x0336) quirk (PMCA minSize): response = 12 B header + size payload, no 0x200 pad. Sequence starts at 1, increments per packet; response header echoes sequence.
+response field of the returned header = status (1 = OK for most pFuncs).
+10.2 Native RAM R/W — pFunc 0xFF03 (MemoryDump)
+Payload = MemoryDumpHeader {base u32 LE, size u32 LE} (+ data for writes):
+
+READ : OUT sph(size=8, pFunc=0xFF03, seq) + {base, size}          -> IN sph + `size` bytes
+WRITE: OUT sph(size=8+len, pFunc=0xFF03, seq) + {base, len} + data -> IN sph (status)
+This is the true steered DRAM read the 0x7A door lacks — base is honored by the firmware's own dump engine.
+
+10.3 Service-mode ops — pFunc 0x40 (AdjustControl)
+Payload = CommandHeader {category u16, command u16} (LE) + args:
+
+Op	category/command	Args
+readBackup	0x603 / 1	u32 id (e.g. NVRAM records 0x016a0008..0d)
+writeBackup	0x603 / 2	u32 id + data
+saveBackup	0x603 / 3	u16 subsystem
+senser term mode	0x601 / 0x1f	u8 2/0
+backup PDT write/read/stat	0x603 / 4,5,6	—
+Other pFuncs: 0x10 ProductInfo, 0x30 MiconAccess, 0xFF01 FileControl (read/write/delete camera files), 0xFF02 Sonar.		
+10.4 Full A7V chain (all phases live-proven except MemoryDump readback — pending)
+1. MSC 0x0F4F : 0x7A WRITE 96B NOP @ 0x0C017EB0        (dst=1, csw=0)
+2. EP0        : StartSenser (0x43,1,0x37FF,0xD7AA)      (no-ack on some states — OK)
+3. EP 0x02/0x81: HOP(1,'C') -> ret=9, data[0]=2, keyId@0x11, camNonce@0x15
+                 STEP(0x0A, {06 00, u32le sigLen, hostNonce}) -> ret=0x0B
+                 JUMP(0x0C, sig 512B chunks)            -> ret=0x0B ... 4 (last)
+                 KICK(7, ff+zeros)                      -> ret=6, data[0]=1  == IN
+4. camera re-enumerates -> PID 0x0336 (vendor 0xff, EPs 0x2/0x81 + 0x4/0x83)
+5. EP 0x02/0x81: pFunc packets (LE headers) -> MemoryDump / AdjustControl
+10.5 Parked-0x336 hazard & recovery
+After a successful session the gadget parks: on a later attach, even EP0 controls (CLEAR_FEATURE, StartSenser) time out (errno 60) and HOP is silent on every EP pair. Recovery = USB port reset (dev.reset()): libusb may raise Errno 2 Entity not found while the reset still lands — the camera re-enumerates to MSC 0x0F4F with live EP0. Always port-reset out of a stale 0x336 before re-running the chain (poc_a7v_service.py does this automatically).
+
+10.6 Tooling
+poc_a7v_service.py — full chain: port-reset heal → 0x7A NOP write → StartSenser → v2 auth → 0x336 re-detect → MemoryDump/AdjustControl. Verbose hex dumps ([V]).
+gate  = read 32 B @0x0C017EB0 (expect 200080521f2003d5... = our NOP) — validates BOTH the write steer AND the RAM-read path in one shot.
+read/write <addr> [hex], backup <id>.
+poc_senser_service.py — auth+pFunc client for an already-live 0x336 (no MSC write phase).
+PMCA reference unpacked at /Users/paulfallion/Downloads/PMCA_extract/Sony-PMCA-RE-master.
+10.7 Signature recipe (A7V v2, level C)
+digest   = sha256(hostNonce[32] || cameraNonce[32])        # cameraNonce @HOP data[0x15:0x35]
+sig      = RSASSA-PKCS1v15-SHA256 sign, raw 512 B          # = privkey._decrypt_to_bytes(EMSA block)
+STEP arg = 06 00 | u32le(512) | hostNonce
+JUMP     = sig in 512 B chunks; last chunk expects ret=4, others ret=0x0B
+           (512 B sig = ONE chunk -> single JUMP with ret=4, live-confirmed)
+KICK arg = ff + 0x1FF zeros ; success = ret 6 AND data[0]==1
+10.8 Live wire trace (verbatim, from poc_a7v_service.py verbose run)
+MSC WRITE blob: 70 00 00 00 f0 04 01 00 ...   dsize=0x70 cmd=0x04F0 dir=1
+                b0 7e 01 0c 00 00 00 00       addr=0x0C017EB0 (LE)
+                60 00 00 00 00 00 00 00       len=0x60 (96)
+                20 00 80 52 1f 20 03 d5 ...   NOP body
+CSW: 55 53 42 53 ('USBS') tag=1 ... status=0
+
+HOP  (cmd=1,'C') -> ret=9:
+     data[0]=2  data[1:10]="ILCE-7M5\0"  data[0x11:0x15]=03 00 00 00 (keyId=3)
+     data[0x15:0x35]=camNonce(32B)
+STEP (cmd=0x0A)  -> ret=11 (0x0B)
+JUMP (cmd=0x0C)  -> ret=4        (single 512B chunk)
+KICK (cmd=7)     -> ret=6, data[0]=1   [+8B session token follows]
+=> camera re-enumerates MSC(0x0F4F) -> Senser(0x0336)
+
+pFunc MemoryDump request (EP 0x02):
+     08 00 00 00 03 ff 01 00 00 00 00 00     sph: size=8 pFunc=0x03FF seq=1
+     b0 7e 01 0c 20 00 00 00                 {base=0x0C017EB0, size=0x20} (LE)
+10.9 Operational cautions (live-learned)
+Do NOT kill the script mid-readback: the gadget parks the instant the session handle closes; a parked 0x336 answers NOTHING (not even EP0 controls) until port reset.
+macOS libusb enumeration can lag ~10-30 s after a mode flip (ioreg sees the device while usb.core.find returns None) — poll, don't conclude "gone".
+StartSenser always exits MSC — that is the intended promotion, not an error.
+pyusb dev.read() returns array.array — coerce with bytes() before .hex().
+11. FULL-CHAIN LIVE RESULT & THE OPEN READBACK QUESTION
+11.1 What is now LIVE-CONFIRMED end-to-end (verbatim wire)
+MSC 0x7A WRITE  : CDB 7a 01.. | blob dsize=0x70 cmd=0x04F0 dir=1 addr=0x0C017EB0 len=0x60
+                  body=20 00 80 52 1f 20 03 d5 ...   CSW='USBS' status=0   (write lands)
+HOP  (1,'C')    : ret=9  data = 02 | "ILCE-7M5\0" | .. | keyId=3 @0x11 | camNonce[32] @0x15
+STEP (0x0A)     : ret=11 (0x0B)
+JUMP (0x0C)     : ret=4            (single 512B sig chunk)
+KICK (7)        : ret=6  data[0]=1 (+8B session token)      ==> SERVICE MODE AUTHENTICATED
+PROMOTION       : camera re-enumerates 0x0F4F (MSC) -> 0x0336 (Senser, vendor class 0xff)
+All of the above reproduces on every run. The 96 B NOP body and the auth frames are byte-exact.
+
+11.2 The ONE unresolved step: MemoryDump RESPONSE
+The pFunc request is built perfectly and transmitted:
+
+OUT sph : 08 00 00 00 03 ff 01 00 00 00 00 00   (size=8, pFunc=0x03FF, seq=1)
+OUT pay : b0 7e 01 0c 20 00 00 00               (base=0x0C017EB0, size=0x20)
+…but the camera does not return the 12-byte response SenserPacketHeader on EP 0x81 (read_all(12) times out; the tool loops in its re-handshake fallback). Candidates for why:
+
+Response lands on the 2nd IN EP (0x83), not 0x81 — 0x336 exposes two bulk pairs (0x02↔0x81 and 0x04↔0x83). PMCA uses epIn[0]; the dump engine may answer on epIn[1].
+A subsystem/terminal must be started before MemoryDump streams (the 0xff03 branch is a TransactionStart that queues to a subsystem — see §11.3; it may need a "start transfer" leg).
+The post-promotion session is one-shot — the gadget may expect the FIRST pFunc to be a specific handshake/term-open, not MemoryDump directly. NEXT PROBE: on the live 0x336, read the response from 0x83 as well as 0x81, and try a ProductInfo(0x10) or AdjustControl(0x40) packet first to confirm ANY pFunc answers.
+11.3 Static: the 0xFF03 handler is a TransactionStart (subsystem forwarder)
+libsencore SubsystemCommunicationCommand::TransactionStart dispatches on pFunc @ 0x113c8:
+
+113c4: ldrh w1,[x24,#4]        ; pFunc from SenserPacket+4
+113c8: mov  w0,#0xff03
+113cc: cmp  w1,w0  ; b.ne -> other pFuncs
+113d4: sub  w22,w22,#0x10      ; memdump: len = pktSize-16
+113e4: ldr  x0,[x21]           ; copy payload[0:8]  (compiler 8B copy — base still u32 low half)
+113e8: str  x0,[x20,#0x18]
+113ec: ldr  w0,[x21,#4]        ; size = payload[4:8] (u32)
+113f0: str  w0,[x20,#0x20]
+11418: bl   Serialize          ; forwards {cmd 0x421, base, size} to the memory subsystem
+Confirms base = u32 (low 32 bits), size = u32 on the wire. The ldr x0 is an 8-byte copy, NOT a 64-bit base field.
+The real DRAM access happens in the downstream subsystem (cmd id 0x421), not inline here.
+11.4 Reaching 64-bit / high-DRAM (>4 GB) addressing — routes
+MemoryDump base is 32-bit, so physical DRAM at 0x2_00000000 is NOT directly addressable. Routes:
+
+Wide-header probe (poc_ram64_probe.py): send {base u64, size u64} and a bit32-set base (0x1_0C017EB0). If NOP still returns => firmware masks to 32b; if garbage/empty => high bits honored. (Pending — needs a live 0x336.)
+Kernel linear-map alias: read page_offset_base (ARM64 linear-map VA base) and compute alias = page_offset_base + phys. Only works within the u32 base if the alias stays <4 GB (unlikely on ARM64 — but the camera's low 0x0C000000 lib band suggests a custom map).
+Pointer-chase: read a 64-bit pointer as two u32 halves (offset +0 / +4) from any low-memory structure; the pointed-to high address is then reachable only via route 1/2.
+Record/backup interface (AdjustControl 0x603): NVRAM/calibration is addressed by 32-bit record IDs (e.g. 0x016a0008), independent of DRAM address width — use for persistent data.
+FileControl (0xFF01): flash/firmware is addressed by filename, no address width limit.
+11.5 Operational rules (hard-won this session)
+StartSenser ALWAYS exits MSC (0x0F4F -> 0x0336). That is the promotion, not a fault.
+Parked 0x336 answers NOTHING (not even EP0 CLEAR_FEATURE/StartSenser) once a session ends. Recovery = USB port reset (dev.reset()); libusb may raise Errno 2 Entity not found while the reset still lands, then the camera re-enumerates to MSC 0x0F4F with live EP0.
+Do NOT kill the tool mid-readback — closing the handle parks the gadget instantly.
+macOS libusb enumeration lags 10–30 s after a mode flip: ioreg/system_profiler show the device while usb.core.find() returns None. Poll; don't conclude "gone".
+pyusb dev.read() -> array.array: wrap in bytes() before .hex()/slicing-as-bytes.
+sudo pw 1303; NOP enc 0xd503201f; mov w0,#0=0x52800020; mov w19,#0=0x52800013.
+11.6 Toolchain (this session)
+file	role
+poc_a7v_service.py	full chain: port-reset heal → 0x7A NOP write → StartSenser → v2 auth → 0x336 → pFunc. cmds: chain gate read write backup peek scan. Verbose [V] hexdumps.
+poc_ram_peek.py	sub-second hot-session peek on a live 0x336 (no chain). peek/scan.
+poc_ram64_probe.py	base-width probe: L1 u32 / L2 u64 / L3 u64+u32 layouts + bit32-honoring test.
+poc_pfunc_probe.py	health-gated full chain + canary: ProductInfo(0x10) then MemoryDump, watching BOTH IN EPs (0x81/0x83), EP0 liveness checks before each bulk write.
+poc_gate_pull.py	pull MemoryDump readback from a hot session (no re-auth); falls back to v2 handshake.
+poc_msc_bruteforce.py	write-only base finder (handshake oracle).
+poc_msc_ramrw.py	standalone 0x7A read/write + steerproof/restore.
+12. ENTRY SEQUENCE SOLVED — STARTSENSER IS A BOOTSTRAP TRIGGER (§12)
+Live PID-timeline captured with a 0.4 s poller after one StartSenser from clean MSC:
+
+t+0.0s  PID=0xf4f (MSC)          StartSenser -> [Errno 32] Pipe error  (EP0 stalls while it acts)
+t+0.4s  PID=GONE                 USB stack restart begins
+t+6.5s  PID=0x96F (visible 0.4s) transient senser-bootstrap mode, NO bulk EPs
+t+6.9s  PID=GONE
+t+7.3s  PID=0xf4f (MSC)          settled — senser gadget now LIVE on the MSC bulk pair
+Laws:
+
+StartSenser is REQUIRED before auth — it boots the senser service. Without it HOP times out (AUTH frame cmd=0x1 -> TIMEOUT), even though EP0 is alive and the PID looks MSC-clean.
+The Pipe error is normal — the request lands; EP0 stalls while the service re-inits.
+0x96F is transitional, not a mode — grabbable for ~0.4 s; has no bulk endpoints (AUTH: FAIL (no bulk EP)). Never handshake there; wait for the final state.
+Settle rule: after StartSenser, poll until enumeration is STABLE (same PID ~2 s, EP0 GET_DESC alive) on 0xf4f or 0x336 before touching bulk EPs.
+Post-KICK promotion is also a restart cycle: KICK data0=1 -> GONE -> (0x96F) -> stable. The auth itself succeeds on the pre-promotion handle (MSC 0xf4f, gadget hot); promotion to 0x0336 happens asynchronously right after.
+Restart wipes DRAM — the gate NOP must be re-written every boot; "persist across port reset" only holds while the camera keeps power.
+THE SETTLE RACE (caused repeated HOP TIMEOUT): after StartSenser the camera may still show the PRE-cycle 0xf4f for a moment — a "stable for 2 s" check can pass before the GONE window begins, so HOP fires into a service that is not up yet. Correct sequence: start_senser() -> wait for find()==None (proof the cycle began, up to 20 s; retry StartSenser once if no GONE) -> settle on the post-cycle state -> HOP with retries (re-settle + re-claim between attempts). Observed: HOP timeout does NOT crash the camera — it stays in MSC and a later attempt succeeds.
+13. pFunc RESPONSE PATH — VERDICT (CRITICAL OPEN ISSUE)
+Latest probe (health-gated, both IN EPs watched, writes confirmed accepted):
+
+AUTH: OK KICK r=6 data0=1                      (from MSC handle, post-StartSenser)
+immediate probe: bulk write -> [Errno None] Other error / [Errno 19] No such device
+   -> the handle DIES at promotion instant; writes racing promotion fail
+stable 0x336 (PID confirmed, EP0 alive, ~5 s stable):
+   CANARY  ProductInfo pFunc=0x10 : writes ACCEPTED, NOTHING on 0x81, NOTHING on 0x83
+   MEMDUMP pFunc=0xFF03 gate read : writes ACCEPTED, NOTHING on 0x81, NOTHING on 0x83
+Facts this pins down:
+
+The OUT direction is right: on stable 0x336 the bulk writes do NOT error (unlike the racing MSC-handle case). The gadget accepts the 12-byte headers + payloads.
+The IN direction is NOT the two bulk IN EPs. ProductInfo (stateless, trivially answerable) is also silent, so it is not a MemoryDump-subsystem fault and not a bad address.
+Session handle teardown (script exit) after the failed probes parks/kills the gadget -> camera goes fully GONE; only a replug/port-reset brings it back.
+Remaining hypotheses for where responses live (probe order):
+
+Interrupt IN EP — 0x336 may expose an IRQ EP (check all descriptors for bmAttributes&3==3 IN endpoints; poll it after each request, 100 ms ticks).
+Response is the auth-frame channel — maybe pFunc replies come as 516 B BE auth-style frames on the same bulk IN (try reading 516 B, not 12 B; first bytes may be ~cmd).
+Missing session opener — the first pFunc after promotion may need to be a TransactionStart-class open (e.g. pFunc 0x0000 or subsystem attach) before any query is answered; canary should be that opener, not ProductInfo.
+Seq must start at 0 — PMCA seq counters often start 0; try seq=0 first packet.
+Second interface — 0x336 has TWO bulk pairs (0x02/0x81 and 0x04/0x83); the request may belong on OUT 0x04 (interface 1) even though 0x02 accepts the write silently.
+RE-AUTH AFTER PROMOTION (leading hypothesis, poc_probe3.py) — the promoted 0x336 is a FRESH gadget instance with EMPTY auth state. All HOP/STEP/JUMP/KICK exchanges happened on the pre-promotion MSC handle. Static proof of the silent-drop mechanism: Parse() (@0x1012c) walks a 16-B handler table comparing ldrh [pkt,#4] (pFunc u16 LE — confirms our header) against each entry; on NO MATCH it allocates NoAction::DiscardRecvData and answers with error -128 — and pre-auth/unregistered pFuncs evidently take a path that emits NOTHING. Fix: run the full v2 handshake AGAIN on the 0x336 handle before MemoryDump.
+13.1 Static: response/dispatch internals (libsencore symbols)
+Symbol	VA	Role
+SendResponse(SenserPacket*, PacketData*)	0xbfe0	builds+ships the reply
+Serialize(PacketData*, ulong)	0xbf00	chunked vtable writer (no extra header fields)
+Parse(const SenserPacket*)	0x1012c	pFunc dispatch; pFunc = u16 LE @ +4
+ParseCheck(const SenserPacket*)	0x101bc	table membership check
+SenserIfSend(uchar*, ulong)	0xe3ec	logical TX
+SenserIfSndPhys / SenserIfSndPhysCP	0xe4c4 / 0xe4f8	TWO physical channels (CP = control-point, allocates ≥0x1400000 B DMA buffer)
+SenserIfStart(InitiationDispatcher&, cb, usb_port_selection_t)	0xe304	start takes a port-selection argument
+SenserThread(void*)	0xc30c	main RX/dispatch loop
+Implication: there is a second physical TX channel (CP) and a port-selection at start — if the service answers pFuncs on the CP channel while we poll the data bulk pair, replies are invisible. The census in probe2/3 (all EPs incl. interrupt) + watching every IN EP covers the USB side; if still silent, the CP channel likely binds to a different port/pipe that only the OEM initiation sequence activates.
+
+13.2 Census verdict (live, stable 0x336)
+OUTS  = [0x02 (if0), 0x04 (if0)]
+INbulk= [0x81 (if0), 0x83 (if0)]
+INirq = []            <-- NO interrupt endpoints exist. H1 dead.
+Re-auth (HOP) on the promoted 0x336 handle: TIMEOUT — the post-promotion gadget does not answer auth frames (auth was already completed pre-promotion; handler table installed by WorkerThreadManager::onComplete state-1: ldr x4,[0x72EA0]; str x4,[*[0x72EC0]]). So pFuncs should work directly post-KICK — provided the wire format is right.
+
+13.3 THE SIZE-FIELD MATH (TransactionStart @0x11350, decoded 100%)
+Wire packet = SenserPacket header + payload; x24=header, x21=payload ptr.
+
+out+0x02 <- u16 pkt[6]           (seq?)
+out+0x04 <- u32 pkt[0]  (size)
+out+0x08 <- u16 pkt[4]  (pFunc)
+MEMDUMP (pFunc==0xFF03):
+    len      = size - 0x10        <-- 16 = 12 (LE hdr) + 4
+    out+0x18 <- payload[0:8]      (base, u64 copy; low u32 matters)
+    out+0x20 <- payload[4:8]      (size u32)
+    subs size,#0x10; b.eq 0x114b0 <-- size==16 => CLEAN no-extra-data path
+    else Serialize(scratch, min(size-16, 0x124))
+GENERIC (other pFuncs):
+    out+0x24 <- payload[0:2] (cat)   out+0x26 <- payload[2:4] (cmd)
+    subs size,#0x4; b.ne ...          <-- size==4 => clean empty path
+    else Serialize(scratch, min(size-4, 0x124))
+TAIL @0x114b0:  ldrb w0,[pkt,#8]  -> this+0x191   <-- HEADER BYTE[8] IS A FLAG
+Our bug: we always sent size = payload_len (8 for memdump, 3 for canary) → len = 8-16 = -8 / 3-4 = -1 → unsigned-huge → clamped to 292 B of zeroed scratch → malformed forward to subsystem cmd 0x421 → silent drop. Every pFunc we ever sent was framed wrong. Correct candidates (probe4 sweep):
+
+memdump: size=16 + 16 B payload {base u64, size u32, pad u32} (clean path), or size=28 (total-incl-header reading), size=24 (payload+16)
+generic: size = 4 + payload_len (canary: 7)
+plus byte[8]=1 flag variant and a 516 B BE auth-wrapper variant.
+13.4 Auth/promotion machinery (symbols + globals)
+Item	Addr (static VA)	Runtime (BASE=0x0C000000)	Role
+handler-list head ptr	0x72EC0	0x0C072EC0	Parse walks *[head]; NULL pre-auth => silent DiscardRecvData
+installed-table ptr	0x72EA0	0x0C072EA0	onComplete(state=1) copies this into the live head
+auth-state byte ptr	0x72EE0	0x0C072EE0	state byte written onComplete
+senser-mode global	0x73AB8	0x0C073AB8	GetSenserMode; normal=0; LoadSenserMode reloads from config each boot
+start_authentication	0xd6bc	—	NULLs the live head, runs auth worker
+onCompleteAuthentication	0xde3c	—	pushes Usb event 6 => promotion/re-enumeration
+getProductId	0xd4b8	—	PID selection stub
+Wake recipe	—	—	StartSenser no-ack => silent start, HOP works immediately; ack => reboot cycle (GONE→0x96F→MSC) after which service may stay dead. NEVER send a 2nd StartSenser onto a possibly-live service.
+13.5 WHY HOP TIMES OUT — THE SENSER-MODE FILE GATE (static, complete)
+NinThread (auth thread @0xc838) receive loop:
+
+cdb4: blr x1          ; BLOCKING vtable Receive() on the senser channel
+cdcc: CmdDecode        ; cmd u16
+cdd4: cmd-1 cmp #0xb   ; valid 1..0xC  (HOP=1 STEP=0xA JUMP=0xC KICK=7)
+ce38: bl xxhop2        ; dispatch
+The channel only carries data in senser mode, and the mode is FILE-PERSISTED:
+
+Path (.roda strings)	Role
+/setting/sen/smode	primary persisted mode (if /setting exists)
+/boot/sen/smode	fallback persisted mode
+/var/.sen/.smode	runtime mirror
+SENSER_MODE = %d	boot log line
+LoadSenserMode @0x160ac: access() -> DeviceIo::open/read int -> global 0x73AB8 (helper reader @0x15e28; LoadSenserModeAdj @0x16088 reads /var/.sen/.smode).
+SetSenserModeNormal @0x161dc: str wzr -> mode=0 (normal).
+StoreSenserMode @0x16178: writes the mode BACK to /setting/sen/smode (or /boot/sen/) — so a successful session PERSISTS service mode; future boots open the channel at boot.
+GetSenserMode @0x161d0 is exported with ZERO internal callers: the external USB daemon consumes it for composition (0xf4f MSC vs 0x336 senser) and channel opening.
+Explains all observations:
+
+Warm boot (HOP instant, StartSenser no-ack): file holds service mode from a previous successful session -> channel open at boot -> no-ack = "already in service mode".
+Cold boot (HOP timeout forever): file missing/normal -> MSC-only composition -> NinThread's Receive gets nothing -> our HOP frames sit unread in the OUT FIFO.
+StartSenser ack+cycle: re-init reloads mode from file; if file=normal, settles back into dead-MSC. The trap.
+Force-service patch (poc_mode_sweep.py): write mode=N to 0x0C073AB8 via the MSC door BEFORE StartSenser; daemon's GetSenserMode() then returns N. Value sweep 1,2,3... (0=normal confirmed; service value set by external caller, unknown statically). If the daemon only samples mode at boot, fallback = write /setting/sen/smode via FileControl pFunc 0xFF01 after the first successful auth (then permanent).
+
+Door multi-write test rides along: write#1 mode, write#2 gate NOP same session; csw of #2 settles the one-write-per-door wedge law (or port-reset refreshes the door).
+
+14. SEN.ELF — THE MODE DAEMON (full architecture, static)
+bin/sen.elf (stripped PIE, ~2.6k instrs) owns the mode decision. Strings at .rod 0x40f9-0x41e7: all three smode paths, SENSER_MODE = %d, senser_usb_mode_start, senser_normal_mode_start, senser_stop, remove senser_mode_file failed, rmdir senser_mode_dir failed.
+
+14.1 Startup dispatch (main, @0x1fd4-0x20f8)
+osal_reg_sync_msg_queue_cb(cb=0x2070)         ; register message handler
+GetMode()  @0x2cc8 = ldr w0,[PIE+0x16018]     ; sen.elf's OWN mode global
+  != 0 -> wrapper 0x2cec: check 0x2ce0 (module ok?)
+          -> dlsym("senser_usb_mode_start") -> tail-call
+  == 0 -> normal path (0x2064): cmp/cbz -> wrapper 0x2da8/0x2e20
+The daemon's mode global is [PIE+0x16018], loaded from the smode FILE at boot. Patching libsencore's 0x73AB8 does NOTHING to the daemon (live-tested: mode=1 there -> HOP still dead). This was the wrong-global bug in the first force attempt.
+
+14.2 The mode functions are LIBSENCORE exports (dlsym'd by name)
+Export	VA	Body
+senser_usb_mode_start	0xbb2c	log; SenserIfStart(*[0x72F60], cb, port=0)
+senser_normal_mode_start	0xbb68	log; SenserIfStart(x0, x1, port=1)
+senser_stop	0xbba4	SenserIfStop(x0); log
+Service vs normal = ONE immediate: mov w2,#0 @0xbb58 vs mov w2,#1 @0xbb98 (the port argument to SenserIfStart -> Usb::initialize_usb_interface(port_selection)). Warm boots prove port-0 binding coexists with MSC 0xf4f enumeration + working HOP.
+
+14.3 Runtime message path (@0x2070 queue cb)
+msg type 0 -> log -124 (invalid)
+msg type 1 -> GetMode(); !=0: wrapper 0x2e20 + 0x2da8, else log -127 + abort
+            -> osal_snd_sync_direct(msg 0x42=66)   <- likely "USB restart" = the cycle
+The StartSenser vendor request (0x43/0x37FF/0xD7AA) constants are NOT in sen.elf — the USB daemon forwards it as queue message; sen.elf then flips mode/restarts USB.
+
+14.4 Mode-file lifecycle (why cold boots die)
+@0x2a60: access() x2 -> remove(smode) -> on fail log "remove senser_mode_file failed" -> rmdir(dir) -> log -> sync() -> mkdir(dir). The daemon DELETES the mode file (on stop/normalization), so every cold boot loads mode=0 -> normal port-1 binding -> NinThread channel dead -> HOP timeouts. Warm boots = file survived with service value.
+
+14.5 Door wedge law (live-confirmed)
+ONE write per boot: write#1 csw=0, write#2 csw=1 residue=0x80 (128) = zero bytes consumed. Port-reset does NOT refresh the door (residue proves rejection, not partial consumption). Only a power-cycle/replug gives a fresh door.
+=> All patches must ride in ONE contiguous blob (span filled with original .text; file==runtime fidelity verified at gate continuation and GetSenserMode site).
+14.6 THE ONE-WRITE ENDGAME BLOB (poc_one_write.py)
+Span 0x0C00BB98 .. 0x0C017EB8 (~50 KB, all .text), two patches:
+
++0x0000 (0x0C00BB98): 22 00 80 52 -> 20 00 80 52   ; normal_mode_start: mov w2,#1 -> #0
++0xC318 (0x0C017EB0): 20 00 80 52 1f 20 03 d5      ; gate: mov w0,#1 ; nop
+Effect: whichever mode path sen.elf takes at its next run, SenserIfStart binds port 0 (service) — HOP channel live — and JUMP verify always passes. Open question being tested: whether the StartSenser cycle re-runs sen.elf's main (if yes: patch -> StartSenser -> wake, same boot; if no: patch lands for next boot, and the file-delete routine means we should ALSO write the smode file once auth works, via FileControl 0xFF01, to make it permanent).
+
+14.7 Wake-timing law (empirical)
+Every successful HOP wake was INSTANT (<=5 s after settle). Failures were broken states (no write / double-trigger / late cycle / wrong global), never slow wakes. Poll windows: 30 s max per attempt (user law) — iterate values/triggers, don't camp.
+
+14.8b Boot chain: init -> im.elf -> sen.elf (who decides what)
+sbin/init/init2 reference sen/smode (boot-time file management).
+bin/im.elf (52 KB stripped PIE) = boot predicate + self-relauncher:
+open("/setting/sen/smode") -> read -> strncmp(tok@0x86b0)
+  && open("/proc/udm/upm_bootmode") -> read -> strncmp(tok@0x86ca)
+  -> fork + exec "...sr/bin/im.elf"   (self re-exec with mode args)
+/proc/udm/upm_bootmode = kernel/gadget-selected USB boot mode — the second half of the service-mode decision. im.elf does NOT touch libsencore; it routes.
+bin/sen.elf = the mode daemon (§14.1): file -> own global -> dlsym port-0/port-1.
+Vendor constants 0x37FF/0xD7AA live in lib/appFw.so (main app; several handler sites) — appFw forwards the StartSenser request into the sen/im machinery (queue msg 1 + USB restart = the observed cycle). appFw itself never touches smode.
+Consequence: the ONLY boot-time inputs to service mode are (a) the smode FILE and (b) /proc/udm/upm_bootmode. Our port patch (§14.6) hijacks the outcome of (a)+(b) at the libsencore level regardless of which path sen.elf takes.
+14.8 Toolchain additions
+file	role
+poc_fresh_chain.py	strict chain: confirmed-CSW write, GONE-window wait, lazy trigger escalation, nowrite A/B mode
+poc_mode_sweep.py	mode-global write @0x73AB8 + value sweep + door multi-write test
+poc_one_write.py	single-blob endgame: port patch + gate NOP in one 0x7A write; fast 30 s HOP poll; memdump size=16 readback
+poc_probe4.py	wire-format sweep (size=16/28/24, byte8 flag, BE516 wrapper) on both OUTs
+poc_hop_watch.py	patient HOP wake poller + post-wake hunt
+poc_portwake.py	final geometry: 4124 B blob (memcmp+decrypt PLT stubs + port), staged wake (#1 silent 30 s → #2 cycle 40 s), corrected memdump on both EP pairs
+15. GATE FULLY DECODED + THE 4.1 KB ENDGAME BLOB
+15.1 xxjump2 verify sequence (0x17EAC..0x17F18) — TWO fatal checks
+17eac: str  xzr, [x29,#0x70]          ; out_len = 0
+17eb0: bl   0xb080 <SEN_SSL_DecryptData_Using_RSA_PublicKey@plt>
+17eb4: cbnz w0, 0x17ee4               ; !=0 -> FAIL (mov w19,#-2 + cleanup)
+17eb8: ldr  x2, [x29,#0x70]           ; decrypted len (buffer pre-zeroed @0x17e18)
+17ebc: cmp  x2, #0x20 ; b.hi FAIL     ; len>32 -> FAIL
+17ec4..: copy x2 bytes x21 -> [x29,#0x78]
+17ef8: mov x0,x23 ; mov x2,#0x20 ; bl 0xab80 <memcmp@plt>   ; memcmp(recv32, decrypted32)
+17f08: mov w19,w0 ; cbnz w0, FAIL     ; mismatch -> FAIL
+17f10: success cleanup (bl 0x17498) ; b 0x17da4
+Success polarity = w0==0 (cbnz branches to fail). The decrypted-output memcmp is independently fatal: even with decrypt stubbed to return 0, the zeroed buffer != received signature unless memcmp is ALSO neutralized.
+
+15.2 Encoding law (corrects §13 table)
+mov w0,#0 = 0x52800000 (LE 00 00 80 52); 0x52800020 = mov w0,#1 (imm16 bit0); 0x52800001 = mov w1,#1. The old 50 KB blob's MOV_W0_FMT(1)=0x52800001 patched w1 and left the cbnz live -> undefined branch. NOP_BYPASS (96 B) was correctly built: nop the cbnz, let x2=0 skip the copy, run real memcmp but REPLACE mov w19,w0;cbnz with mov w19,#0;nop (result discarded).
+
+15.3 PLT caller census -> global stub patches are safe
+Stub	VA	Callers	Verdict
+memcmp@plt	0xAB80	2: xxstep@0x17778 (STEP sig compare, csel 0/-2) + gate@0x17F04	stub -> mov w0,#0;ret bypasses STEP and JUMP compares
+SEN_SSL_DecryptData_Using_RSA_PublicKey@plt	0xB080	1: gate@0x17EB0	stub -> mov w0,#0;ret; len stays 0, copy skipped
+15.4 The 50 KB write likely CRASHED the door handler
+49 952 B data stage completed, then CSW read [Errno 84] Overflow; camera restarted ("It restarted"); follow-up 96 B gate write got [Errno 5]; post-restart: PID 0xf4f, bulk 0x2/0x81 present, HOP write [Errno 60] (EP stall = service not running), 3 probes 0 B. => door handler probably copies into a bounded buffer; >~8 KB smashes it. Blob budget: keep <= ~8 KB. Post-restart HOP dead also means the restart did NOT leave a live service channel (mode file still normal; any DRAM patch gone or unused).
+
+15.5 THE 4124 B BLOB (poc_portwake.py), span 0x0C00AB80..0x0C00BB9C
++0x0000 @0x0C00AB80: 00 00 80 52 c0 03 5f d6   ; memcmp@plt  -> mov w0,#0 ; ret
++0x0500 @0x0C00B080: 00 00 80 52 c0 03 5f d6   ; decrypt@plt -> mov w0,#0 ; ret
++0x0B18 @0x0C00BB98: 02 00 80 52               ; normal_mode_start: mov w2,#1 -> #0
+Builder asserts: both stubs adrp-based (byte[3]==0x90), port site == 0x52800022. Gap fill = original file .text (file==runtime verified for this segment). Wake stages: write (strict CSW; csw=1/residue=128 => wedged, abort) -> StartSenser#1 silent, 30 s HOP poll -> if dead StartSenser#2 (cycle GONE->0x96F->GONE->MSC), 40 s poll -> on wake: HOP/STEP/JUMP/KICK (both sig compares now forced equal) -> 0x336 -> memdump size=16 framing {base u64, size u32, pad u32} on OUT 0x2/IN 0x81 then OUT 0x4/IN 0x83, reading back all four sites (expect 00008052c0035fd6 x2, 02008052 port, 74ccff9780010035 gate-original).
+
+15.6 Live results + new laws (first successful 4.1 KB write)
+Door budget: 4124 B body landed FIRST-TRY on fresh boot: clean 13 B CSW, csw=0 residue=0. The 50 KB write's [Errno 84] CSW overflow + subsequent camera hang = handler buffer overrun => keep blobs <= ~8 KB.
+EACCES law (host-side): after StartSenser re-inits the gadget, macOS re-grabs the MSC LUN; bulk OUT/IN then fail [Errno 13] Access denied (NOT a timeout). Repair: diskutil unmountDisk force + eject + detach_kernel_driver + re-claim, fresh handle per probe. Distinguish: Errno 60 = device-side hang (gadget task dead; even dev.reset() times out and the handle goes zombie), Errno 13 = host-side claim loss (fixable without touching the camera).
+Cycle = REAL reboot: StartSenser#2 trace GONE -> 0x96F (~2 s) -> GONE -> full reboot (~25 s) -> MSC. The 0x96F transient has no bulk EPs. Because it is a full reboot, DRAM patches do NOT survive the cycle — after any cycle, RE-FIRE the blob (door state post-cycle unknown; csw=1 => still wedged => patch gone for good this boot). poc_hopfix.py encodes: wait re-enum -> force-eject -> verbose claim -> HOP probe -> re-write + StartSenser#1 -> cycle escalation -> chain -> memdump.
+Double-boot at power-on: camera enumerated twice on cold start (observed once) — treat first MSC appearance as possibly transient; confirm EP0 + let it settle ~3 s.
+15.7 Boot-chain PIDs + the HOP-garbage door law
+Full cold-boot PID chain: 0xfc6 (NEW — no bulk EPs, first-boot stage) -> 0x96f (cycle transient, no bulk EPs) -> 0xf4f (MSC). The user-visible "booted twice" = the 0xfc6 stage cycling. Never claim/handshake on 0xfc6/0x96f.
+Claim law (macOS): per device INSTANCE, the FIRST claim_interface on a fresh handle succeeds; every later claim from a NEW handle in the same process returns [Errno 13] while IOUSBMassStorageResource (retain ~5) holds the interface. => claim ONCE, reuse that handle for all transfers; only re-find/re-claim when d.address/idProduct changes. (ENODEV = instance died; re-find.)
+HOP-garbage law: in normal MSC mode the bulk OUT 0x2 is the MSC door; a 516 B BE auth frame written there is parsed as SCSI garbage and can STALL the handler (observed: HOP write accepted once, then IN Pipe error + OUT Errno 60 forever; subsequent CBWs time out). => Never HOP-probe before the door write. Correct order: write blob FIRST, then StartSenser, then HOP-probe (once the service binds port 0 the same EPs carry the real SenserIf channel and HOP is legal).
+diskutil list external can be EMPTY while IONMASSStorageResource is still attached (no media/LUN registered) — eject is a no-op then; the claim-once law is the repair.
+16. LIVE END-TO-END PROOF (hopfix6 run, 2026-12-23)
+Full wire recipe proven on camera after one StartSenser power-cycle:
+
+POST-CYCLE WRITE csw=0 (fresh door, 4124 B @0xc00ab80)
+StartSenser#1 -> HOP ALIVE
+HOP   cmd=0x1  -> ret=9   data="ILCE-7M5\0..." (keyId, 9 B)
+      camNonce = 6e18ab3ef311ae14c9e7d5ff1475d6d8361f1f789b9969405d2607cbe8418486
+hostNonce signed with analysis/keys/our_senser_private.pem (RSA-4096)
+STEP  cmd=0xA  -> ret=0xB
+JUMP  cmd=0xC  -> ret=4
+KICK  cmd=0x7  -> ret=6   data0=0x01
+CHAIN: OK  ->  post-auth PID=0x336 (OUTS 0x2/0x4, INs 0x81/0x83), claim ok attempt 1
+Why CHAIN OK proves the blob landed: the gate (cbnz w0 -> FAIL) only passes when BOTH SEN_SSL_DecryptData_Using_RSA_PublicKey@plt (+0x500) and the memcmp@plt (+0x0000, covering xxstep@0x17778 AND xxjump2@0x17f04) return 0. Our stubs (00 00 80 52 c0 03 5f d6 = mov w0,#0; ret) force that. Port-site patch (02 00 80 52 @+0xB18) makes the service bind port 0 so the SAME EPs carry SenserIf post-promotion. => the auth chain succeeding is itself readback verification for all three patches.
+
+... (осталось: 64 кб)
+
+ [V] MSC alive at t+0s
+    [V] external disks: ['disk4']
+    [V]   unmountDisk force disk4: rc=0 Forced unmount of all volumes on disk4 was successful
+    [V]   eject disk4: rc=0 Disk disk4 ejected
+    [V] claim: ok (attempt 1)
+    [V] firing blob 4124B @0xc00ab80
+    [V] MSC WRITE @0xc00ab80 body=4124B CDB=7a 01 00 00 00 00 00 00 00 00 00 00
+    [V] OUT hdr16: 16B
+    [V]       +0000: 2c 10 00 00 f0 04 01 00 00 00 00 00 00 00 00 00  |,...............|
+    [V] CSW: 13B
+    [V]       +0000: 55 53 42 53 01 00 00 00 00 00 00 00 00  |USBS.........|
+[*] WRITE csw=0 residue=0
+    [V] StartSenser #1 fired
+    [V] probe EPs OUT 0x2 / IN 0x81
+    [V] IN drain: [Errno 60] Operation timed out
+    [V] HOP frame out
+    [V]   [post-write] *** HOP ALIVE probe#1 ret=9 keyId=3
+[*] camNonce=a53b7b4b545a163ca1ee29069d908935e5b5c807e72f842121202e27a6a25007
+    [V] AUTH frame cmd=0x1 -> ret=9 data[:16]=02 49 4c 43 45 2d 37 4d 35 00 58 c6 df d5 d3 4c
+    [V] HOP: keyId=3 camNonce=5a202309aefc2f23f15526359932801760a1ff7ffb197b00fa16a9c7cdb0ce5e
+    [V] hostNonce=8209bdcfa424e7271cbc8a40e4ca9bbd716d3c102f123504d5bdd3f53e92fde7 sig[:16]=6d87817edfe822143a236fd0cd8c3ed1
+    [V] AUTH frame cmd=0xa -> ret=11 data[:16]=6e 41 4d 97 5c 42 30 ee 1d ed d6 e6 af c6 b7 5a
+    [V] AUTH frame cmd=0xc -> ret=4 data[:16]=b7 65 81 a4 fb 51 79 9e ba 1b 29 9d a6 d5 38 f9
+    [V] AUTH frame cmd=0x7 -> ret=6 data[:16]=01 fc 9a ca ee cb 54 be 83 00 a6 27 23 48 ca e2
+    [V] KICK resp data[:8]=01 fc 9a ca ee cb 54 be
+[*] CHAIN: OK (KICK r=6 data0=1)
+[*] post-auth PID=0x336
+    [V] claim: ok (attempt 1)
+[*] --- sweep 0x2/0x81 (corrected framing) ---
+    [V]   MEMDUMP pf=0xff03 size=16 flag=0: NO resp header
+    [V]   MEMDUMP pf=0xff03 size=24 flag=0: NO resp header
+    [V]   MEMDUMP pf=0xff03 size=28 flag=0: NO resp header
+    [V]   gen pf=0x40 size=12 flag=0: NO resp header
+    [V]   gen pf=0x10 size=8 flag=0: NO resp header
+    [V]   gen pf=0x20 size=8 flag=0: NO resp header
+    [V]   gen: WRITE err [Errno 60] Operation timed out
+    [V]   gen: WRITE err [Errno 60] Operation timed out
+    [V]   gen: WRITE err [Errno 60] Operation timed out
+    [V]   flag1: WRITE err [Errno 60] Operation timed out
+[*] --- sweep 0x4/0x83 ---
+    [V]   MEMDUMP p2: WRITE err [Errno 60] Operation timed out
+    [V]   MEMDUMP p2: WRITE err [Errno 60] Operation timed out
+    [V]   MEMDUMP p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   gen p2: WRITE err [Errno 60] Operation timed out
+    [V]   flag1 p2: WRITE err [Errno 60] Operation timed out
+EXIT=0
+hopfix10.log
+3 кб
